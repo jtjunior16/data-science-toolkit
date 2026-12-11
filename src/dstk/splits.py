@@ -58,9 +58,11 @@ def resolve_method(cfg: Config, v: ValidationConfig | None = None) -> str:
         return "backtest"
     if d.time:
         return "walk_forward"
+    if task is ProblemType.MULTILABEL:  # label combinations are often too rare to stratify
+        return "group" if d.group else "random"
     if d.group:
-        return "stratified_group" if task.classification else "group"
-    if task.classification:
+        return "stratified_group" if task.class_target else "group"
+    if task.class_target:
         return "stratified"
     return "random"
 

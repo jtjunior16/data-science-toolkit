@@ -310,9 +310,11 @@ def cmd_demo(args: argparse.Namespace) -> int:
         bundled_config,
         demo_config,
         make_diabetes,
+        make_multilabel,
         make_panel,
         make_ranking_panel,
         make_tabular,
+        multilabel_config,
         quantile_config,
         ranking_config,
     )
@@ -325,6 +327,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         df = make_ranking_panel(seed=args.seed)
     elif args.task == "quantile":
         df = make_diabetes()
+    elif args.task == "multilabel":
+        df = make_multilabel(n=args.rows, seed=args.seed)
     elif args.task in BUNDLED:
         df = BUNDLED[args.task]()
     else:
@@ -340,6 +344,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         cfg = ranking_config(out.name)
     elif args.task == "quantile":
         cfg = quantile_config(out.name)
+    elif args.task == "multilabel":
+        cfg = multilabel_config(out.name)
     elif args.task in BUNDLED:
         cfg = bundled_config(args.task, out.name)
     else:
@@ -413,8 +419,19 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument(
         "task",
-        choices=["regression", "binary", "multiclass", "panel", "ranking", "quantile", *BUNDLED],
-        help="synthetic (regression, binary, multiclass, panel, ranking), a bundled "
+        choices=[
+            "regression",
+            "binary",
+            "multiclass",
+            "ordinal",
+            "multilabel",
+            "panel",
+            "ranking",
+            "quantile",
+            *BUNDLED,
+        ],
+        help="synthetic (regression, binary, multiclass, ordinal, multilabel, panel, ranking), "
+        "a bundled "
         "scikit-learn dataset (diabetes, breast_cancer, wine), or quantile (diabetes as a "
         "prediction-interval task)",
     )

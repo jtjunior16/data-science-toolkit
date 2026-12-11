@@ -27,6 +27,11 @@ class ProblemType(StrEnum):
         return self in (ProblemType.BINARY, ProblemType.MULTICLASS, ProblemType.MULTILABEL)
 
     @property
+    def class_target(self) -> bool:
+        """One target column whose values are classes (coded 0..K-1 by the run engine)."""
+        return self in (ProblemType.BINARY, ProblemType.MULTICLASS, ProblemType.ORDINAL)
+
+    @property
     def numeric_target(self) -> bool:
         """The target must be a number (durations count for survival)."""
         return self in NUMERIC_TARGET

@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary, multiclass, ranking and quantile (prediction-interval) problems (steps 1-10 of 15). Ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking and quantile (prediction-interval) problems (steps 1-11 of 15). Survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-10)
+## Quickstart (works today: steps 1-11)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -277,6 +277,33 @@ SHAP under `explain.shap: auto` (minutes per run) and shows permutation importan
 On the diabetes data, ridge with residual quantiles (pinball 13.52, coverage 0.805) is as good
 as the native quantile models; boosting with a quantile loss under-covers on small data
 (coverage 0.54 for an 80% interval). Check coverage before trusting an interval.
+
+### Ordinal and multi-label (step 11)
+```bash
+uv run dstk demo ordinal demo/ordinal.parquet         # ratings 1-5
+uv run dstk demo multilabel demo/multilabel.parquet   # 4 tags per row, 0/1 each
+```
+```yaml
+task: ordinal
+ordinal:
+  order: [low, medium, high]   # optional; default: the values sorted (numbers numerically)
+---
+task: multilabel
+dataset:
+  target: [tag_a, tag_b, tag_c, tag_d]   # one 0/1 column per label
+```
+Ordinal models predict class probabilities that respect the order: a classifier becomes one
+binary model per threshold (P(class > k)), and a regressor-only model (ridge, lasso, ...)
+predicts the class codes with probabilities from its cross-fitted residuals. Metrics: ranked
+probability score (primary), MAE in classes, quadratic weighted kappa, plus log loss,
+accuracy, macro F1 and calibration. Multi-label models fit one binary classifier per label;
+metrics are log loss over labels (primary), mean ROC and PR AUC, Brier, Hamming loss, micro
+and macro F1 and exact match, with each label's scores on Model detail.
+
+SHAP has a time budget: under `explain.shap: auto` the toolkit times a sample of predictions
+first and skips the generic method when it would take longer than `explain.shap_budget`
+(default 30 s), saying why; `shap: on` always runs it. Forests get exact tree SHAP where it
+adds up (including one forest per label).
 
 ```python
 from dstk import load_config, load_data, run_checks

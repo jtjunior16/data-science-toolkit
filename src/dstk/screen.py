@@ -64,6 +64,10 @@ def _eta2(values: np.ndarray, groups: np.ndarray) -> float:
 
 
 def signal(x: pd.Series, y: np.ndarray, task: ProblemType, categorical: bool) -> float:
+    if np.ndim(y) == 2:  # multi-label: mean strength over the labels, each a binary target
+        vals = [abs(signal(x, y[:, j], ProblemType.BINARY, categorical)) for j in range(y.shape[1])]
+        vals = [v for v in vals if not np.isnan(v)]
+        return float(np.mean(vals)) if vals else np.nan
     ok = x.notna().to_numpy() & ~pd.isna(y)
     if ok.sum() < 10:
         return np.nan
@@ -122,7 +126,12 @@ def screen(prep) -> ScreenResult:
     """Screen the features of a prepared run (dstk.run.prepare): training rows only."""
     cfg, df, task = prep.cfg, prep.df, prep.cfg.task
     train = np.flatnonzero(prep.labels.to_numpy() == TRAIN)
-    y_all = prep.codes if prep.codes is not None else df[prep.target].to_numpy(dtype=float)
+    if prep.codes is not None:
+        y_all = prep.codes
+    elif prep.multilabel is not None:
+        y_all = df[prep.multilabel].to_numpy(dtype=float)
+    else:
+        y_all = df[prep.target].to_numpy(dtype=float)
     cats = set(cfg.dataset.categorical_columns(df))
     feats = prep.features
     rows = df.iloc[train]
@@ -202,13 +211,21 @@ def screen(prep) -> ScreenResult:
         "period": {"Y": "year", "Q": "quarter", "M": "month", "W": "week", "D": "day"}.get(period),
         "signal_kinds": {
             "numeric": (
-                "Spearman"
+                "mean |2*AUC - 1| over labels"
+                if task is ProblemType.MULTILABEL
+                else "Spearman"
                 if not task.classification
                 else "2*AUC - 1"
                 if task is ProblemType.BINARY
                 else "class eta squared"
             ),
-            "categorical": "class purity gain" if task.classification else "eta squared",
+            "categorical": (
+                "mean class purity gain over labels"
+                if task is ProblemType.MULTILABEL
+                else "class purity gain"
+                if task.classification
+                else "eta squared"
+            ),
         },
     }
     return ScreenResult(summary, by_fold, by_period, long, meta)

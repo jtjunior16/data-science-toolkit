@@ -17,8 +17,12 @@ from dstk.dashboard import data as d  # noqa: E402
 from dstk.demo import (  # noqa: E402
     BUNDLED,
     bundled_config,
+    demo_config,
+    make_multilabel,
     make_panel,
     make_ranking_panel,
+    make_tabular,
+    multilabel_config,
     quantile_config,
     ranking_config,
 )
@@ -83,6 +87,18 @@ def projects(tmp_path_factory):
         BUNDLED["diabetes"](),
         ["marginal", "ridge", "linear_quantile"],
     )
+    out["ordinal"] = _project(
+        base / "ordinal",
+        demo_config("ordinal", "data.parquet"),
+        make_tabular("ordinal", n=400),
+        ["majority", "ridge", "logistic"],
+    )
+    out["multilabel"] = _project(
+        base / "multilabel",
+        multilabel_config("data.parquet"),
+        make_multilabel(n=300),
+        ["majority", "logistic", {"model": "random_forest", "params": {"n_estimators": 200}}],
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -109,7 +125,16 @@ def _page_script():
     run_page(os.environ["DSTK_PAGE"])
 
 
-TASKS = ["diabetes", "breast_cancer", "wine", "panel", "ranking", "quantile"]
+TASKS = [
+    "diabetes",
+    "breast_cancer",
+    "wine",
+    "panel",
+    "ranking",
+    "quantile",
+    "ordinal",
+    "multilabel",
+]
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -172,12 +197,15 @@ def _shown_columns(project: d.Project) -> set[str]:
         q = det.metrics["quantile"]
         shown |= set(d.interval_rows(det.oof, q["levels"]).columns) | {"coverage"}
         shown |= set(d.quantile_calibration_table(det.metrics).columns) | set(q["columns"])
+    elif project.task.value == "multilabel":
+        shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
+        shown |= set(d.label_scores(det.metrics).columns)
     elif project.task.value != "regression":
         shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
         if project.task.value == "binary":
             shown |= set(d.roc_points(det.oof).columns) | {"row_id", "y_label", "pred"}
         else:
-            shown |= set(d.confusion(det.oof).columns)
+            shown |= set(d.confusion(det.oof, det.metrics["classes"]).columns)
     shown |= set(
         d.metric_over_time(det.oof, project.cfg.dataset.time, p, project.cfg.levels()).columns
     )
@@ -291,3 +319,19 @@ def test_quantile_interval_rows_and_charts(projects):
     assert charts.quantile_calibration_chart(d.quantile_calibration_table(det.metrics)).data
     diff = d.paired_difference(project, best, null, "pinball", samples=100)
     assert diff["difference"] < 0 and diff["high"] < 0  # clearly better than the null
+
+
+def test_ordinal_confusion_keeps_the_class_order(projects):
+    project = d.Project.load(projects["ordinal"])
+    det = d.run_detail(project, d.leaderboard(project)["run"].iloc[0])
+    conf = d.confusion(det.oof, det.metrics["classes"])
+    assert list(dict.fromkeys(conf["actual_class"])) == ["1", "2", "3", "4", "5"]
+
+
+def test_multilabel_label_scores_and_chart(projects):
+    project = d.Project.load(projects["multilabel"])
+    det = d.run_detail(project, d.leaderboard(project)["run"].iloc[0])
+    scores = d.label_scores(det.metrics)
+    assert list(scores["label"]) == ["tag_a", "tag_b", "tag_c", "tag_d"]
+    assert charts.label_chart(scores).data
+    assert d.truth(det.oof).shape == (len(det.oof), 4)

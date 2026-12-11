@@ -40,7 +40,14 @@ class TopKSelector(TransformerMixin, BaseEstimator):
 
     def fit(self, X, y):
         X = pd.DataFrame(X)
-        strength = univariate_strength(X, y, self.classification)
+        y = np.asarray(y)
+        if y.ndim == 2:  # multi-label: average strength over the labels
+            strength = (
+                sum(univariate_strength(X, y[:, j], self.classification) for j in range(y.shape[1]))
+                / y.shape[1]
+            )
+        else:
+            strength = univariate_strength(X, y, self.classification)
         self.scores_ = strength
         self.selected_ = list(strength.sort_values(ascending=False).index[: self.k])
         self.selected_ = [c for c in X.columns if c in self.selected_]  # keep input order

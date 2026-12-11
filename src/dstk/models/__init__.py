@@ -10,7 +10,10 @@ One name serves every task it supports: `random_forest` is a regressor for regre
 a classifier for binary and multiclass tasks. For quantile tasks a model predicts one column
 per level (`quantile.levels`): `random_forest` becomes a quantile regression forest, `hist_gb`,
 `lightgbm` and `xgboost` use a quantile loss, and every other regressor predicts its point
-estimate plus quantiles of its cross-fitted residuals (see `dstk.models.quantile`).
+estimate plus quantiles of its cross-fitted residuals (see `dstk.models.quantile`). For
+ordinal tasks a classifier becomes one binary model per threshold and a regressor-only model
+predicts the class codes with residual-based probabilities (`dstk.models.ordinal`); for
+multi-label tasks a classifier is fitted once per label (`dstk.models.multilabel`).
 Every model runs as Pipeline([preprocess, model]), so preprocessing is refitted on each
 fold's training rows.
 
@@ -58,6 +61,8 @@ from dstk.models.baselines import (
     SingleFeatureClassifier,
     SingleFeatureRegressor,
 )
+from dstk.models.multilabel import PerLabel
+from dstk.models.ordinal import CumulativeOrdinal, RegressionOrdinal
 from dstk.models.quantile import (
     DEFAULT_LEVELS,
     MarginalQuantiles,
@@ -72,6 +77,8 @@ RANK = ProblemType.RANKING  # pointwise: every regressor scores rows, metrics ra
 BIN = ProblemType.BINARY
 MULTI = ProblemType.MULTICLASS
 QUANT = ProblemType.QUANTILE
+ORD = ProblemType.ORDINAL
+MULTILABEL = ProblemType.MULTILABEL
 CLF = (BIN, MULTI)
 
 
@@ -115,8 +122,18 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     MULTI: ["majority", "single_feature", "logistic", "random_forest", "hist_gb"],
     RANK: ["mean", "single_feature", "composite", "ridge", "random_forest", "hist_gb"],
     QUANT: ["marginal", "ridge", "linear_quantile", "random_forest", "hist_gb"],
+    ORD: ["majority", "ridge", "logistic", "random_forest", "hist_gb"],
+    MULTILABEL: ["majority", "logistic", "random_forest", "hist_gb"],
 }
-NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority", RANK: "mean", QUANT: "marginal"}
+NULL_MODEL = {
+    REG: "mean",
+    BIN: "majority",
+    MULTI: "majority",
+    RANK: "mean",
+    QUANT: "marginal",
+    ORD: "majority",
+    MULTILABEL: "majority",
+}
 
 
 def register(model: ModelDef) -> ModelDef:
@@ -152,14 +169,36 @@ def _residual(make):
     return build
 
 
+def _wrap(cls, make, **kw):
+    """A builder that wraps another builder's estimator in cls (ordinal, multi-label)."""
+
+    def build(params, seed):
+        return cls(make(params, seed), **kw)
+
+    return build
+
+
+def _reg_ordinal(make):
+    def build(params, seed):
+        return RegressionOrdinal(make(params, seed), random_state=seed)
+
+    return build
+
+
 def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=None, quant=None):
     """Register a model. reg / clf / quant: (builder, defaults) for regression /
     classification / quantile. A regressor without its own quantile builder serves quantile
-    tasks through residual quantiles."""
+    tasks through residual quantiles. A classifier serves ordinal tasks through one binary
+    model per threshold and multi-label tasks through one model per label; a regressor-only
+    model serves ordinal tasks through residual-based class probabilities."""
     specs = {}
     if reg:
         specs[REG] = specs[RANK] = Spec(*reg)
         specs[QUANT] = Spec(_residual(reg[0]), reg[1])
+        specs[ORD] = Spec(_reg_ordinal(reg[0]), reg[1])
+    if clf:
+        specs[ORD] = Spec(_wrap(CumulativeOrdinal, clf[0]), clf[1])
+        specs[MULTILABEL] = Spec(_wrap(PerLabel, clf[0]), clf[1])
     if quant:
         specs[QUANT] = Spec(*quant)
     if clf:
@@ -450,7 +489,7 @@ register(
         "ensemble",
         "Combines other models' predictions: an equal-weighted average (method: mean) or "
         "weights learned on out-of-fold predictions inside each fold (method: stack).",
-        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT)},
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT, ORD, MULTILABEL)},
     )
 )
 

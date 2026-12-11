@@ -71,7 +71,7 @@ def _holdout(df: pd.DataFrame, cfg: Config, fraction: float) -> np.ndarray:
         _, test = next(gss.split(idx, groups=df[d.group]))
         return test
     stratify = None
-    if cfg.task.classification and len(d.targets) == 1:
+    if cfg.task.class_target:
         stratify = df[d.targets[0]].astype(str)
     _, test = train_test_split(idx, test_size=fraction, random_state=cfg.seed, stratify=stratify)
     return np.sort(test)

@@ -27,7 +27,13 @@ from dstk._optional import require
 from dstk._version import __version__
 from dstk.combine import detail, fit_ensemble, member_entries, tune
 from dstk.config import ClassificationConfig, Config, ModelEntry, PreprocessConfig
-from dstk.explain import permutation_drop, shap_importance, shap_values, summarise_permutation
+from dstk.explain import (
+    ShapSkipped,
+    permutation_drop,
+    shap_importance,
+    shap_values,
+    summarise_permutation,
+)
 from dstk.features import build_features, model_feature_columns
 from dstk.loaders import load_data
 from dstk.metrics import (
@@ -37,6 +43,7 @@ from dstk.metrics import (
     luck_hurdle,
     metrics_for,
     nominal_coverage,
+    per_label,
     pinball_by_level,
     primary_metric,
     quantile_calibration,
@@ -72,12 +79,14 @@ class Prepared:
     rank_groups: np.ndarray | None = None  # ranking: the group (date or query) per row
     train_y: np.ndarray | None = None  # ranking with train_target: rank: what models learn
     levels: tuple[float, ...] | None = None  # quantile: the levels each model predicts
+    multilabel: list[str] | None = None  # multi-label: the 0/1 target columns, in order
     null_oof: pd.DataFrame | None = field(default=None, repr=False)
 
 
 def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
-    if not cfg.task.supervised or len(cfg.dataset.targets) != 1:
-        raise NotImplementedError("`dstk run` supports single-target supervised tasks so far")
+    multi = cfg.task is ProblemType.MULTILABEL
+    if not cfg.task.supervised or (len(cfg.dataset.targets) != 1 and not multi):
+        raise NotImplementedError("`dstk run` supports supervised tasks only so far")
     raw = load_data(cfg) if df is None else df
     built, new = build_features(raw, cfg)
     features = model_feature_columns(cfg, built, new)
@@ -93,13 +102,15 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     data_hash = hashlib.sha256(digest.tobytes()).hexdigest()[:12]
     target = d.targets[0]
     classes = codes = None
-    if cfg.task.classification:
+    if cfg.task.class_target:
         classes = class_order(cfg, built.loc[(labels == TRAIN).to_numpy(), target])
         codes = encode(built[target], classes)
     prep = Prepared(
         cfg, built, features, labels, folds, target, data_hash, clusters, classes, codes
     )
     prep.levels = cfg.levels()
+    if multi:
+        prep.multilabel = list(d.targets)
     rank_col = cfg.rank_column()
     if rank_col:
         prep.rank_groups = built[rank_col].to_numpy()
@@ -115,9 +126,20 @@ def _sortable(v):
 
 
 def class_order(cfg: Config, y: pd.Series) -> list:
-    """Training labels in code order. Binary: the positive class gets code 1."""
+    """Training labels in code order. Binary: the positive class gets code 1. Ordinal: lowest
+    to highest (`ordinal.order`, else sorted)."""
     seen = [v.item() if isinstance(v, np.generic) else v for v in pd.unique(y.dropna())]
     classes = sorted(seen, key=_sortable)
+    if cfg.task is ProblemType.ORDINAL:
+        if cfg.ordinal.order:
+            order = list(cfg.ordinal.order)
+            unknown = [c for c in classes if not any(c == o or str(c) == str(o) for o in order)]
+            if unknown:
+                raise ValueError(f"ordinal.order {order} lacks training labels {unknown}")
+            # keep the data's own values (types) where they match an order entry
+            classes = [next((c for c in seen if c == o or str(c) == str(o)), o) for o in order]
+        if len(classes) < 3:
+            raise ValueError(f"an ordinal target needs 3+ classes, found {classes}")
     if cfg.task is ProblemType.BINARY:
         if len(classes) != 2:
             raise ValueError(f"a binary target needs 2 classes in training, found {classes}")
@@ -173,28 +195,52 @@ def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
     cfg = entry_config(prep.cfg, entry)
     pre = build_preprocessor(cfg, prep.df, prep.features)
     est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed, prep.levels)
+    cc = entry_classification(cfg, entry)
+    imbalance = (cc.class_weight, cc.resample, cc.calibrate) != ("none", "none", "none")
+    if imbalance and cfg.task not in (ProblemType.BINARY, ProblemType.MULTICLASS):
+        raise ValueError(
+            f"class weights, resampling and calibration are for binary and multiclass tasks, "
+            f"not {cfg.task.value}"
+        )
     if prep.classes is not None:
-        cc = entry_classification(cfg, entry)
-        if (cc.class_weight, cc.resample, cc.calibrate) != ("none", "none", "none"):
+        if imbalance:
             est = ImbalancedClassifier(
                 est, cc.class_weight, cc.resample, cc.calibrate, random_state=cfg.seed
             )
     steps = [("preprocess", pre)]
     if entry.select:
-        steps.append(("select", TopKSelector(entry.select, prep.classes is not None)))
+        discrete = prep.classes is not None and cfg.task is not ProblemType.ORDINAL
+        steps.append(
+            ("select", TopKSelector(entry.select, discrete or prep.multilabel is not None))
+        )
     return Pipeline([*steps, ("model", est)])
 
 
 def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
     if prep.codes is not None:
         return rows[~np.isnan(prep.codes[rows])]
+    if prep.multilabel is not None:
+        return rows[prep.df[prep.multilabel].iloc[rows].notna().all(axis=1).to_numpy()]
     return rows[prep.df[prep.target].iloc[rows].notna().to_numpy()]
 
 
 def _y(prep: Prepared, rows: np.ndarray) -> np.ndarray:
+    """Target values: class codes, a rows x labels 0/1 matrix (multi-label), or numbers."""
     if prep.codes is not None:
         return prep.codes[rows].astype(int)
+    if prep.multilabel is not None:
+        return prep.df[prep.multilabel].iloc[rows].to_numpy(dtype=float).astype(int)
     return prep.df[prep.target].iloc[rows].to_numpy(dtype=float)
+
+
+def truth_columns(prep: Prepared) -> list[str]:
+    """OOF columns holding the target: `y`, or `y_<label>` per multi-label target."""
+    return [f"y_{t}" for t in prep.multilabel] if prep.multilabel is not None else ["y"]
+
+
+def _truth(prep: Prepared, frame: pd.DataFrame) -> np.ndarray:
+    cols = truth_columns(prep)
+    return frame[cols[0]].to_numpy() if len(cols) == 1 else frame[cols].to_numpy()
 
 
 def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipeline:
@@ -219,6 +265,8 @@ def pred_columns(prep: Prepared) -> list[str]:
     (multiclass) or one per quantile level (`q10`, `q50`, ...)."""
     if prep.levels is not None:
         return [level_column(q) for q in prep.levels]
+    if prep.multilabel is not None:
+        return [f"p_{t}" for t in prep.multilabel]
     if prep.classes is None or len(prep.classes) == 2:
         return ["pred"]
     return [f"p_{c}" for c in prep.classes]
@@ -227,6 +275,8 @@ def pred_columns(prep: Prepared) -> list[str]:
 def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
     """Regression: predictions. Quantile: rows x levels. Classification: rows x classes
     probabilities (all classes, in code order, even if a training fold lacked one)."""
+    if prep.multilabel is not None:  # rows x labels P(label = 1)
+        return np.asarray(model.predict_proba(X[prep.features]), dtype=float)
     if prep.classes is None:
         return np.asarray(model.predict(X[prep.features]), dtype=float)
     proba = np.asarray(model.predict_proba(X[prep.features]), dtype=float)
@@ -271,8 +321,13 @@ def cross_validate(
         for role in (d.time, d.group):
             if role:
                 part[role] = X_va[role].to_numpy()
-        part["y"] = _y(prep, va)
-        if prep.levels is not None:
+        y_va = _y(prep, va)
+        if prep.multilabel is not None:
+            for j, col in enumerate(truth_columns(prep)):
+                part[col] = y_va[:, j]
+        else:
+            part["y"] = y_va
+        if prep.levels is not None or prep.multilabel is not None:
             for i, col in enumerate(pred_columns(prep)):
                 part[col] = out[:, i]
         elif prep.classes is None:
@@ -318,12 +373,12 @@ def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     metrics = metrics_for(cfg.task, prep.levels)
     primary = primary_metric(cfg.task, cfg.run.metric, prep.levels)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
-    y, p = oof["y"].to_numpy(), _p(prep, oof)
+    y, p = _truth(prep, oof), _p(prep, oof)
     groups = _rank_groups(prep, oof)
     kw = {"samples": cfg.run.bootstrap, "seed": cfg.seed, "groups": groups}
     pooled = score(y, p, metrics, clusters, alpha=cfg.run.alpha, **kw)
     by_fold = {
-        name: {m.name: m(g["y"].to_numpy(), _p(prep, g), _rank_groups(prep, g)) for m in metrics}
+        name: {m.name: m(_truth(prep, g), _p(prep, g), _rank_groups(prep, g)) for m in metrics}
         for name, g in oof.groupby("fold", sort=False)
     }
     keys = ["_pos", "fold"]  # backtest folds can share rows, so match on both
@@ -346,6 +401,10 @@ def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
         out["classes"] = prep.classes
         out["class_counts"] = {str(c): int((y == i).sum()) for i, c in enumerate(prep.classes)}
         out["reliability"] = reliability(y, p)
+    if prep.multilabel is not None:
+        out["labels"] = prep.multilabel
+        out["per_label"] = per_label(y, p, prep.multilabel)
+        out["reliability"] = reliability(y.ravel(), p.ravel())  # every row-label pair
     if prep.levels is not None:
         out["quantile"] = quantile_summary(prep.levels, y, p, clusters, cfg.run.alpha, kw)
     return out
@@ -373,26 +432,13 @@ def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
         "features": prep.features,
         "classes": prep.classes,  # a classifier predicts codes 0..K-1 into this list
         "levels": list(prep.levels) if prep.levels is not None else None,
+        "labels": prep.multilabel,  # multi-label: the target columns, in output order
         "task": prep.cfg.task.value,
         "target": prep.target,
         "model": entry.model,
         "label": entry.label,
         "dstk_version": __version__,
     }
-
-
-# Models whose SHAP values take minutes (no fast exact method; every SHAP evaluation is a
-# full prediction): skipped under `explain.shap: auto`, run under `on`.
-SLOW_SHAP = {(ProblemType.QUANTILE, "random_forest")}
-
-
-def shap_skip_reason(cfg: Config, entry: ModelEntry) -> str | None:
-    if cfg.explain.shap == "auto" and (cfg.task, entry.model) in SLOW_SHAP:
-        return (
-            f"{entry.model} has no fast SHAP method for {cfg.task.value} tasks (minutes per "
-            "run); permutation importance is shown instead. Set explain.shap: on to run it."
-        )
-    return None
 
 
 def shap_enabled(cfg: Config) -> bool:
@@ -420,19 +466,25 @@ def explain_run(
         explained = np.sort(rng.choice(rows, min(ex.shap_rows, len(rows)), replace=False))
         background = rng.choice(rows, min(ex.background_rows, len(rows)), replace=False)
         X = prep.df.iloc[explained][prep.features]
-        res = shap_values(
-            bundle["pipeline"],
-            X,
-            prep.df.iloc[explained][prep.cfg.dataset.row_id].to_numpy(),
-            prep.df.iloc[background][prep.features],
-            prep.features,
-            prep.classes,
-            prep.cfg.seed,
-            output=middle_level(prep.levels) if prep.levels is not None else None,
-            output_name=(
-                level_column(prep.levels[middle_level(prep.levels)]) if prep.levels else None
-            ),
-        )
+        try:
+            res = shap_values(
+                bundle["pipeline"],
+                X,
+                prep.df.iloc[explained][prep.cfg.dataset.row_id].to_numpy(),
+                prep.df.iloc[background][prep.features],
+                prep.features,
+                prep.multilabel or prep.classes,
+                prep.cfg.seed,
+                multilabel=prep.multilabel is not None,
+                budget=None if ex.shap == "on" else ex.shap_budget,
+                output=middle_level(prep.levels) if prep.levels is not None else None,
+                output_name=(
+                    level_column(prep.levels[middle_level(prep.levels)]) if prep.levels else None
+                ),
+            )
+        except ShapSkipped as why:
+            out["meta"]["shap_skipped"] = f"{why}. Permutation importance is shown instead."
+            return out
         out["shap_values"], out["shap_data"] = res.values, res.data
         out["shap_importance"] = shap_importance(res.values)
         out["meta"]["shap"] = {
@@ -465,14 +517,11 @@ def run_one(
     explaining = not check_of
     oof, perm = cross_validate(prep, entry, importance=explaining and cfg.explain.permutation)
     metrics = evaluate(prep, oof)
-    skipped = shap_skip_reason(cfg, entry) if explaining else None
-    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble" and not skipped
+    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble"
     bundle = None
     if not check_of and (cfg.run.save_model or use_shap):
         bundle = fit_final(prep, entry)
     explanations = explain_run(prep, bundle, perm, use_shap) if explaining else {}
-    if skipped:
-        explanations["meta"]["shap_skipped"] = skipped
     kind = "check" if check_of else "trial"
     run_id, path = store.new_dir(entry.label, check_of)
     trials = store.n_trials() + (0 if check_of else 1)
