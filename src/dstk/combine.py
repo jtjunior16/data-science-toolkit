@@ -83,10 +83,17 @@ def tune(prep, entry: ModelEntry, rows: np.ndarray) -> tuple[dict, list[dict]]:
 class FittedEnsemble:
     """Member pipelines and their weights. Takes raw feature frames, like a pipeline."""
 
-    def __init__(self, members: dict, weights: dict[str, float], n_classes: int | None):
+    def __init__(
+        self,
+        members: dict,
+        weights: dict[str, float],
+        n_classes: int | None,
+        multilabel: bool = False,
+    ):
         self.members = members
         self.weights = weights
         self.n_classes = n_classes
+        self.multilabel = multilabel
         if n_classes is not None:
             self.classes_ = np.arange(n_classes)
 
@@ -97,9 +104,16 @@ class FittedEnsemble:
         return full
 
     def predict_proba(self, X):
+        if self.multilabel:  # rows x labels P(label = 1), averaged
+            return sum(
+                w * np.asarray(self.members[k].predict_proba(X), dtype=float)
+                for k, w in self.weights.items()
+            )
         return sum(w * self._proba(self.members[k], X) for k, w in self.weights.items())
 
     def predict(self, X):
+        if self.multilabel:
+            return (self.predict_proba(X) >= 0.5).astype(int)
         if self.n_classes is not None:
             return self.predict_proba(X).argmax(axis=1)
         return sum(
@@ -160,7 +174,7 @@ def fit_ensemble(prep, entry: ModelEntry, rows: np.ndarray) -> FittedEnsemble:
         weights = {m.label: 1 / len(members) for m in members}
     fitted = {m.label: R.fit_pipeline(prep, m, rows) for m in members}
     n_classes = len(prep.classes) if prep.classes is not None else None
-    return FittedEnsemble(fitted, weights, n_classes)
+    return FittedEnsemble(fitted, weights, n_classes, prep.multilabel is not None)
 
 
 def detail(model) -> dict | None:

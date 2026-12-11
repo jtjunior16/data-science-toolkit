@@ -150,6 +150,14 @@ def _task_charts(project: d.Project, det: d.RunDetail) -> None:
             chart(charts.residual_hist(res, dark), res[["row_id", "fold", "residual"]])
         return
     rel = pd.DataFrame(m["reliability"])
+    if task is ProblemType.MULTILABEL:
+        scores = d.label_scores(m)
+        left, right = st.columns(2)
+        with left:
+            chart(charts.label_chart(scores, dark), scores)
+        with right:
+            chart(charts.reliability_chart(rel, False, dark), rel)
+        return
     if task is ProblemType.BINARY:
         roc = d.roc_points(oof)
         left, right = st.columns(2)
@@ -160,7 +168,7 @@ def _task_charts(project: d.Project, det: d.RunDetail) -> None:
         dist = oof[["row_id", "y_label", "pred"]]
         chart(charts.score_distribution(oof, m["classes"], dark), dist)
     else:
-        conf = d.confusion(oof)
+        conf = d.confusion(oof, m.get("classes"))
         left, right = st.columns(2)
         with left:
             chart(charts.confusion_chart(conf, dark), conf)

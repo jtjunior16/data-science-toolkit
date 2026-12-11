@@ -2,9 +2,10 @@
 
 Inputs: regression metrics take the target and predictions. Classification metrics take
 class codes (0..K-1) and probabilities: for binary tasks P(positive class), a 1-D array;
-for multiclass tasks a rows x classes matrix. Quantile metrics take the target and a rows x
-levels matrix of predicted quantiles; they need the levels, bound by `metrics_for(task,
-levels)` (a metric used without them raises).
+for multiclass and ordinal tasks a rows x classes matrix (ordinal: classes in order).
+Multi-label metrics take a rows x labels 0/1 matrix and a rows x labels matrix of P(label).
+Quantile metrics take the target and a rows x levels matrix of predicted quantiles; they need
+the levels, bound by `metrics_for(task, levels)` (a metric used without them raises).
 
 Each metric has a one-line definition (the glossary reads these). Scores are computed on
 pooled out-of-fold predictions, with a (1 - alpha) bootstrap interval. When the data has
@@ -180,6 +181,97 @@ def _brier_multi(y: Arr, p: Arr) -> float:
 
 def _ece_multi(y: Arr, p: Arr) -> float:
     return _ece(p.max(axis=1), (p.argmax(axis=1) == y).astype(float))
+
+
+# ordinal: y in 0..K-1 (in order), p = rows x K probabilities
+def _median_class(p: Arr) -> Arr:
+    """The class at which the predicted cumulative probability first reaches 0.5."""
+    return np.argmax(np.cumsum(p, axis=1) >= 0.5 - 1e-12, axis=1)
+
+
+def _rps(y: Arr, p: Arr) -> float:
+    """Ranked probability score: squared gaps between predicted and observed cumulative
+    probabilities, averaged over the K-1 thresholds and the rows."""
+    k = p.shape[1]
+    if k < 2:
+        return float("nan")
+    cdf = np.cumsum(p, axis=1)[:, :-1]
+    obs = (np.arange(k - 1)[None, :] >= np.asarray(y, int)[:, None]).astype(float)
+    return float(np.mean(np.sum((cdf - obs) ** 2, axis=1) / (k - 1)))
+
+
+def _mae_ordinal(y: Arr, p: Arr) -> float:
+    return float(np.mean(np.abs(_median_class(p) - np.asarray(y, int))))
+
+
+def _qwk(y: Arr, p: Arr) -> float:
+    """Quadratic weighted kappa between the true and the median predicted class."""
+    k = p.shape[1]
+    a, b = np.asarray(y, int), _median_class(p)
+    observed = np.zeros((k, k))
+    np.add.at(observed, (a, b), 1)
+    expected = np.outer(observed.sum(axis=1), observed.sum(axis=0)) / len(a)
+    i, j = np.indices((k, k))
+    w = (i - j) ** 2 / (k - 1) ** 2
+    denom = (w * expected).sum()
+    return float(1 - (w * observed).sum() / denom) if denom > 0 else float("nan")
+
+
+# multi-label: y = rows x labels 0/1, p = rows x labels P(label = 1)
+def _ml_mean(fn, y: Arr, p: Arr) -> float:
+    vals = [fn(np.asarray(y)[:, j], np.asarray(p)[:, j]) for j in range(np.shape(y)[1])]
+    vals = [v for v in vals if not np.isnan(v)]
+    return float(np.mean(vals)) if vals else float("nan")
+
+
+def _log_loss_ml(y: Arr, p: Arr) -> float:
+    return _log_loss_bin(np.asarray(y, float).ravel(), np.asarray(p, float).ravel())
+
+
+def _roc_auc_ml(y: Arr, p: Arr) -> float:
+    return _ml_mean(_auc, y, p)
+
+
+def _pr_auc_ml(y: Arr, p: Arr) -> float:
+    return _ml_mean(_pr_auc, y, p)
+
+
+def _brier_ml(y: Arr, p: Arr) -> float:
+    return float(np.mean((np.asarray(p, float) - np.asarray(y, float)) ** 2))
+
+
+def _hamming(y: Arr, p: Arr) -> float:
+    return float(np.mean((np.asarray(p) >= 0.5) != (np.asarray(y) == 1)))
+
+
+def _f1_micro(y: Arr, p: Arr) -> float:
+    pred, true = np.asarray(p) >= 0.5, np.asarray(y) == 1
+    denom = pred.sum() + true.sum()
+    return float(2 * np.sum(pred & true) / denom) if denom else float("nan")
+
+
+def _f1_macro_ml(y: Arr, p: Arr) -> float:
+    return _ml_mean(_f1_bin, y, p)
+
+
+def _subset_accuracy(y: Arr, p: Arr) -> float:
+    return float(np.mean(np.all((np.asarray(p) >= 0.5) == (np.asarray(y) == 1), axis=1)))
+
+
+def per_label(y: Arr, p: Arr, labels: list[str]) -> list[dict]:
+    """One row per label: prevalence and the label's own binary scores."""
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    return [
+        {
+            "label": name,
+            "prevalence": float(y[:, j].mean()),
+            "roc_auc": _auc(y[:, j], p[:, j]),
+            "pr_auc": _pr_auc(y[:, j], p[:, j]),
+            "log_loss": _log_loss_bin(y[:, j], p[:, j]),
+            "f1": _f1_bin(y[:, j], p[:, j]),
+        }
+        for j, name in enumerate(labels)
+    ]
 
 
 def reliability(y: Arr, p: Arr, bins: int = _ECE_BINS) -> list[dict]:
@@ -384,6 +476,9 @@ QUANTILE = frozenset({ProblemType.QUANTILE})
 RANKING = frozenset({ProblemType.RANKING})
 BINARY = frozenset({ProblemType.BINARY})
 MULTICLASS = frozenset({ProblemType.MULTICLASS})
+CLASSES = frozenset({ProblemType.MULTICLASS, ProblemType.ORDINAL})  # rows x K probabilities
+ORDINAL = frozenset({ProblemType.ORDINAL})
+MULTILABEL = frozenset({ProblemType.MULTILABEL})
 METRICS: dict[str, Metric] = {
     m.name: m
     for m in [
@@ -511,6 +606,95 @@ METRICS: dict[str, Metric] = {
             needs_levels=True,
         ),
         Metric(
+            "rps",
+            _rps,
+            False,
+            ORDINAL,
+            "Ranked probability score: how far the predicted cumulative probabilities (class "
+            "at or below each step) are from the outcome's, averaged over steps. Being one class "
+            "off costs less than being three off. 0 = perfect; lower is better.",
+        ),
+        Metric(
+            "mae_ordinal",
+            _mae_ordinal,
+            False,
+            ORDINAL,
+            "Mean absolute error in classes: average number of steps between the true class and "
+            "the predicted median class. Lower is better.",
+        ),
+        Metric(
+            "qwk",
+            _qwk,
+            True,
+            ORDINAL,
+            "Quadratic weighted kappa: agreement between true and predicted (median) classes "
+            "beyond chance, with far misses penalised more. 1 = perfect, 0 = chance.",
+        ),
+        Metric(
+            "log_loss_ml",
+            _log_loss_ml,
+            False,
+            MULTILABEL,
+            "Log loss over labels: the binary log loss of every row and label, averaged. "
+            "Lower is better.",
+        ),
+        Metric(
+            "roc_auc_ml",
+            _roc_auc_ml,
+            True,
+            MULTILABEL,
+            "ROC AUC averaged over labels (each label's chance that a row with it outscores a "
+            "row without it). 0.5 = no skill.",
+        ),
+        Metric(
+            "pr_auc_ml",
+            _pr_auc_ml,
+            True,
+            MULTILABEL,
+            "PR AUC (average precision) averaged over labels. Each label's no-skill level is "
+            "its prevalence.",
+        ),
+        Metric(
+            "brier_ml",
+            _brier_ml,
+            False,
+            MULTILABEL,
+            "Brier score over labels: mean squared gap between each label's probability and "
+            "its 0/1 outcome. Lower is better.",
+        ),
+        Metric(
+            "hamming",
+            _hamming,
+            False,
+            MULTILABEL,
+            "Hamming loss: share of row-label pairs called wrongly (label on when its "
+            "probability is at least 0.5). Lower is better.",
+        ),
+        Metric(
+            "f1_micro",
+            _f1_micro,
+            True,
+            MULTILABEL,
+            "Micro F1: precision and recall balanced over all row-label pairs together, "
+            "calling a label on at probability 0.5. 0 to 1.",
+        ),
+        Metric(
+            "f1_macro_ml",
+            _f1_macro_ml,
+            True,
+            MULTILABEL,
+            "Macro F1 over labels: each label's F1 at probability 0.5, averaged so rare labels "
+            "count equally. 0 to 1.",
+        ),
+        Metric(
+            "subset_accuracy",
+            _subset_accuracy,
+            True,
+            MULTILABEL,
+            "Exact match: share of rows where every label is called right at probability 0.5. "
+            "Strict: one wrong label makes the row wrong.",
+        ),
+        Metric(
             "roc_auc",
             _auc,
             True,
@@ -562,7 +746,7 @@ METRICS: dict[str, Metric] = {
             "log_loss_mc",
             _log_loss_multi,
             False,
-            MULTICLASS,
+            CLASSES,
             "Log loss: average penalty for the probability given to the true class; "
             "confident wrong answers cost the most. Lower is better.",
         ),
@@ -570,14 +754,14 @@ METRICS: dict[str, Metric] = {
             "accuracy",
             _accuracy,
             True,
-            MULTICLASS,
+            CLASSES,
             "Accuracy: share of rows whose most likely class is the true class.",
         ),
         Metric(
             "f1_macro",
             _f1_macro,
             True,
-            MULTICLASS,
+            CLASSES,
             "Macro F1: F1 for each class (precision and recall balanced), averaged so every "
             "class counts equally however rare. 0 to 1.",
         ),
@@ -593,7 +777,7 @@ METRICS: dict[str, Metric] = {
             "brier_mc",
             _brier_multi,
             False,
-            MULTICLASS,
+            CLASSES,
             "Brier score: squared gap between the predicted class probabilities and the "
             "one-hot truth, summed over classes and averaged over rows. Lower is better.",
         ),
@@ -601,7 +785,7 @@ METRICS: dict[str, Metric] = {
             "ece_mc",
             _ece_multi,
             False,
-            MULTICLASS,
+            CLASSES,
             "Expected calibration error of the top class: average gap between confidence and "
             "accuracy over 10 confidence bins. 0 = perfectly calibrated.",
         ),
@@ -611,6 +795,8 @@ PRIMARY = {
     ProblemType.REGRESSION: "rmse",
     ProblemType.RANKING: "ic",
     ProblemType.QUANTILE: "pinball",
+    ProblemType.ORDINAL: "rps",
+    ProblemType.MULTILABEL: "log_loss_ml",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }

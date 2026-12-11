@@ -203,10 +203,11 @@ def test_quantile_run_end_to_end(diabetes_q):
     assert (
         ridge.metrics["scores"]["pinball"]["value"] < marginal.metrics["scores"]["pinball"]["value"]
     )
-    # SHAP: the median of ridge-plus-residuals is explained exactly; the forest is skipped
+    # SHAP: the median of ridge-plus-residuals is explained exactly; the forest runs the
+    # generic method only within the time budget (see test_shap_budget_skips_slow_models)
     assert ridge.meta["explain"]["shap"]["units"] == "target units (q50 prediction)"
-    assert forest.meta["explain"]["shap"] is None
-    assert "explain.shap: on" in forest.meta["explain"]["shap_skipped"]
+    ex = forest.meta["explain"]
+    assert ex["shap"] is not None or "explain.shap_budget" in ex["shap_skipped"]
     store = RunStore.for_config(diabetes_q)
     values = store.explanation(ridge.run_id, "shap_values")
     base = ridge.meta["explain"]["shap"]["base"]["prediction"]
@@ -263,3 +264,19 @@ def test_quantile_task_needs_the_entry_names(tmp_path):
     with pytest.raises(ValueError, match="doesn't support quantile"):
         run_models(cfg, ["logistic"])
     assert ModelEntry(model="marginal").label == "marginal"
+
+
+def test_shap_budget_skips_slow_models():
+    from dstk.explain import ShapSkipped, _check_budget
+
+    background = pd.DataFrame(np.zeros((10, 3)))
+
+    def slow(arr):
+        import time
+
+        time.sleep(0.01)
+        return np.zeros(len(arr))
+
+    with pytest.raises(ShapSkipped, match="about .* minutes .*explain.shap: on"):
+        _check_budget(slow, background, predictions=10_000_000, budget=30)
+    _check_budget(slow, background, predictions=1_000, budget=30)  # within budget: no error

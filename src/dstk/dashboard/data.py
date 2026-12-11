@@ -129,18 +129,30 @@ def roc_points(oof: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def confusion(oof: pd.DataFrame) -> pd.DataFrame:
-    """Rows: actual class; columns: predicted class; values: share of the actual class."""
+def confusion(oof: pd.DataFrame, classes: list | None = None) -> pd.DataFrame:
+    """Rows: actual class; columns: predicted class; values: share of the actual class.
+    classes: the class order (ordinal tasks: lowest to highest); default sorted."""
     actual = oof["y_label"].astype(str)
     predicted = oof["pred_label"].astype(str)
     counts = pd.crosstab(actual, predicted)
-    labels = sorted(set(counts.index) | set(counts.columns))
+    seen = set(counts.index) | set(counts.columns)
+    if classes is not None:
+        labels = [str(c) for c in classes if str(c) in seen]
+    else:
+        labels = sorted(seen)
     counts = counts.reindex(index=labels, columns=labels, fill_value=0)
     long = counts.stack().rename("count").reset_index()
     long.columns = ["actual_class", "predicted_class", "count"]
     totals = long.groupby("actual_class")["count"].transform("sum")
     long["share"] = long["count"] / totals.where(totals > 0, 1)
     return long
+
+
+def truth(oof: pd.DataFrame) -> np.ndarray:
+    """The target from OOF rows: `y`, or the rows x labels matrix of `y_<label>` columns."""
+    if "y" in oof.columns:
+        return oof["y"].to_numpy()
+    return oof[[c for c in oof.columns if c.startswith("y_") and c != "y_label"]].to_numpy()
 
 
 def prediction_columns(oof: pd.DataFrame, levels=None) -> list[str]:
@@ -163,7 +175,7 @@ def metric_over_time(
     for t, g in oof.groupby(time_col):
         p = g[p_cols].to_numpy() if p_cols else g["pred"].to_numpy()
         groups = g[time_col].to_numpy() if m.grouped else None
-        rows.append({time_col: t, metric: m(g["y"].to_numpy(), p, groups), "count": len(g)})
+        rows.append({time_col: t, metric: m(truth(g), p, groups), "count": len(g)})
     return pd.DataFrame(rows)
 
 
@@ -199,7 +211,7 @@ def paired_difference(
     merged = oa.merge(ob[[*keys, *p_cols]], on=keys, suffixes=("_a", "_b"))
     if merged.empty:
         raise ValueError("the two runs share no out-of-fold rows")
-    y = merged["y"].to_numpy()
+    y = truth(merged)
 
     def pick(suffix):
         cols = [f"{c}_{suffix}" for c in p_cols]
@@ -405,3 +417,9 @@ def interval_rows(oof: pd.DataFrame, levels) -> pd.DataFrame:
     df = df.sort_values(["middle", "row_id"], kind="mergesort").reset_index(drop=True)
     df.insert(0, "order", np.arange(1, len(df) + 1))
     return df
+
+
+# --- multi-label -------------------------------------------------------------------------------
+def label_scores(metrics: dict) -> pd.DataFrame:
+    """One row per label: prevalence and its own binary scores."""
+    return pd.DataFrame(metrics["per_label"])

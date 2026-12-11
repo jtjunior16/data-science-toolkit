@@ -334,7 +334,13 @@ _CHART = {
     "low": Term("Low", "Lower end of the 95% bootstrap interval.", group="chart"),
     "high": Term("High", "Upper end of the 95% bootstrap interval.", group="chart"),
     "class": Term("Class", "A target class.", group="chart"),
-    "label": Term("Label", "A target class as written in the data.", group="chart"),
+    "label": Term(
+        "Label",
+        "A target class as written in the data, or (multi-label tasks) one of the 0/1 target "
+        "columns.",
+        group="chart",
+    ),
+    "prevalence": Term("Prevalence", "Share of rows where the label is on (1).", group="chart"),
 }
 
 _METRIC_LABELS = {
@@ -365,6 +371,17 @@ _METRIC_LABELS = {
     "width": "Interval width",
     "qce": "Quantile calibration error",
     "coverage": "Coverage",
+    "rps": "Ranked probability score",
+    "mae_ordinal": "MAE (classes)",
+    "qwk": "Quadratic weighted kappa",
+    "log_loss_ml": "Log loss",
+    "roc_auc_ml": "ROC AUC (mean over labels)",
+    "pr_auc_ml": "PR AUC (mean over labels)",
+    "brier_ml": "Brier",
+    "hamming": "Hamming loss",
+    "f1_micro": "Micro F1",
+    "f1_macro_ml": "Macro F1",
+    "subset_accuracy": "Exact match",
 }
 
 TERMS: dict[str, Term] = {
@@ -392,6 +409,14 @@ def term(key: str) -> Term | None:
             f"should be at or below it {pct}% of the time.",
             group="chart",
         )
+    if key.startswith("p_") and len(key) > 2:  # class or label probability column
+        return Term(
+            f"P({key[2:]})",
+            f"The out-of-fold probability of {key[2:]} (a class, or a label being on).",
+            group="chart",
+        )
+    if key.startswith("y_") and key != "y_label" and len(key) > 2:  # multi-label truth
+        return Term(f"Actual {key[2:]}", f"Whether {key[2:]} is on (1) in the row.", group="chart")
     for end, word in (("_low", "Lower"), ("_high", "Upper")):
         base = key.removesuffix(end)
         if key.endswith(end) and base in METRICS:

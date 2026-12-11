@@ -1,6 +1,33 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Ordinal and multi-label results, against the pre-registered rules
+Asked: What did the step 11 comparisons show (rules in the entry below)?
+Chose: Record the verdicts. Ordinal demo, walk-forward RPS (95% interval): majority 0.165, ridge 0.0841 [0.0776, 0.0910], logistic 0.0873, random_forest 0.0956, hist_gb 0.1043; quadratic weighted kappa 0.77 for ridge and logistic. Multi-label demo, 5-fold log loss over tags: majority 0.689, logistic 0.474, random_forest 0.464 [0.443, 0.488], hist_gb 0.505 (best mean AUC, 0.862, but overconfident).
+1. Skill: every model clears the luck hurdle (lowest z 7.0 against a hurdle of 3.17 at 9 trials; the two demos shared one runs folder, so their trials were counted together, which only raises the bar).
+2. Ordinal: the best threshold model (logistic, 0.0873) is worse than ridge, so ridge (regression with residual-based probabilities) stands, as expected.
+3. Multi-label: every tag reaches ROC AUC above 0.6 with every model (lowest 0.753, logistic on tag_b).
+The multi-label expectation was half wrong: the forest, not logistic, had the lowest log loss, though logistic's 0.474 is inside the forest's interval.
+Why: Pre-registered rules decide; the miss is recorded.
+
+## 2026-12-11: Ordinal and multi-label: wrappers over existing models; SHAP gets a time budget
+Asked: How do ordinal and multi-label tasks fit, and how do we stop SHAP taking minutes?
+Chose: Ordinal targets are class codes in order (`ordinal.order`, else sorted; at least 3 classes). Any classifier becomes an ordinal model through one binary model per threshold (Frank & Hall), with threshold probabilities repaired to be non-increasing; any regressor-only model predicts the codes and turns its cross-fitted residuals into class probabilities (lightly smoothed so no class gets 0). Primary metric: ranked probability score, which charges far misses more than near ones; one-vs-rest AUC is left out because it ignores the order. Multi-label targets are several 0/1 columns; any classifier is fitted once per label (binary relevance), and a label constant in training predicts its constant. Default validation for multi-label is random folds, since label combinations are often too rare to stratify. Class weights, resampling and calibration stay binary and multiclass only, and are refused for the new tasks rather than silently ignored.
+SHAP: instead of a list of slow models, under `explain.shap: auto` the generic (permutation) method first times 2,000 predictions and is skipped when rows x evaluations x background rows would take longer than `explain.shap_budget` (default 30 s); the skip and the estimate are saved and shown. Forests inside the multi-label and ordinal wrappers get exact tree SHAP in probability units, combined the way the wrapper combines probabilities, and checked for additivity.
+Why: Wrapping keeps every model family available for every task with no new model code per library. The budget replaces the hard-coded quantile-forest rule from step 10 with one that adapts to the model and the data: the first ordinal run spent over 10 minutes in SHAP for one forest model (four forests, 2.5 million predictions each). Classifier chains, proportional-odds models and ordinal-aware boosting objectives are not included.
+
+## 2026-12-11: Pre-registered: ordinal and multi-label comparisons (step 11)
+Asked: Before any step 11 run: what is compared, and what counts as a result?
+Chose:
+- Ordinal: the synthetic ordinal demo (`make_tabular("ordinal")`, 600 rows, ratings 1-5 from a linear score plus noise; dates, so walk-forward validation; last fifth of dates sealed). Models: `majority` (null), `ridge` (regression on the class codes with residual-based probabilities), `logistic`, `random_forest`, `hist_gb` (one binary model per threshold). Primary metric: ranked probability score (RPS).
+- Multi-label: the `make_multilabel` demo (600 rows, 4 tags, scikit-learn's generator; random 5-fold; 20% sealed). Models: `majority` (null: each tag's training share), `logistic`, `random_forest`, `hist_gb`, one binary model per tag. Primary metric: log loss over tags.
+Verdict rules, fixed now:
+1. A model has skill if its skill z against the null clears the luck hurdle at the trial count when it runs.
+2. Ordinal: "threshold models beat regression" only if the best of logistic / random_forest / hist_gb has lower RPS than ridge and ridge's value lies outside its bootstrap interval; otherwise the simpler ridge stands.
+3. Multi-label: a model is useful for a tag only if that tag's ROC AUC is above 0.6; report tags where no model reaches it.
+Expectation (written before running): the ordinal score is linear, so ridge and logistic should be close and ahead of the trees on 480 training rows. The multi-label features are word-count-like draws per tag, which suits logistic regression; it should lead.
+Why: Pre-registration (CLAUDE.md): the comparison and verdict rules go in the log before the runs.
+
 ## 2026-12-11: Quantile results on the diabetes demo, against the pre-registered rules
 Asked: What did the step 10 comparison show (rules registered in the entry below)?
 Chose: Record the verdicts; keep `ridge` (residual quantiles) as the quantile baseline to beat, and keep `hist_gb` in the defaults as a visible warning. Diabetes, 5-fold pinball (coverage of the 80% interval, 95% interval): marginal 19.33 (0.802), ridge 13.52 (0.805 [0.765, 0.847]), linear_quantile 13.46 (0.776 [0.734, 0.822]), random_forest 13.65 (0.824 [0.785, 0.867]), hist_gb 14.54 (0.541 [0.493, 0.598]).

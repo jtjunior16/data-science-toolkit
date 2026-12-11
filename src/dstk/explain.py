@@ -16,6 +16,7 @@ Values of derived columns (one-hot levels, missing-value flags, target-encoded c
 added up to the original feature.
 """
 
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,7 +24,14 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 
+from dstk.models.multilabel import PerLabel
+from dstk.models.ordinal import CumulativeOrdinal
 from dstk.models.quantile import explained_model
+
+
+class ShapSkipped(Exception):  # noqa: N818 - a reason, not an error
+    """SHAP would be too slow for this model; the message says why."""
+
 
 # Exact tree SHAP in probability units works for scikit-learn's forests. Boosting classifiers
 # can't give it (they explain log-odds), and multiclass CatBoost crashes SHAP's native code,
@@ -113,6 +121,8 @@ def shap_values(
     features: list[str],
     classes: list | None,
     seed: int = 0,
+    multilabel: bool = False,
+    budget: float | None = None,
     output: int | None = None,
     output_name: str | None = None,
 ) -> ShapResult:
@@ -157,10 +167,18 @@ def shap_values(
             )
         except Exception:  # unsupported model or version: fall back to the generic method
             pass
-    if classes is not None and name in TREE_CLASSIFIERS:
+    if classes is not None and not multilabel and name in TREE_CLASSIFIERS:
         tree = _tree_probability(shap, est, Z, Zbg, classes)
         if tree is not None:
             vals, out_classes, base, units = tree
+            return _package(
+                vals, out_classes, base, cols, origin, X, row_ids, features, "tree", units
+            )
+
+    if classes is not None and isinstance(est, PerLabel | CumulativeOrdinal):
+        wrapped = _wrapped_tree(shap, est, Z, Zbg, classes, multilabel)
+        if wrapped is not None:
+            vals, out_classes, base, units = wrapped
             return _package(
                 vals, out_classes, base, cols, origin, X, row_ids, features, "tree", units
             )
@@ -171,11 +189,14 @@ def shap_values(
             pred = np.asarray(est.predict(frame), dtype=float)
             return pred[:, output] if output is not None else pred
         proba = np.asarray(est.predict_proba(frame), dtype=float)
-        return proba[:, 1] if len(classes) == 2 else proba
+        return proba[:, 1] if len(classes) == 2 and not multilabel else proba
 
+    max_evals = max(500, 2 * len(cols) + 1)
+    if budget is not None:
+        _check_budget(f, Zbg, len(Z) * max_evals * len(Zbg), budget)
     masker = shap.maskers.Independent(Zbg.to_numpy(dtype=float), max_samples=len(Zbg))
     explainer = shap.PermutationExplainer(f, masker, seed=seed)
-    exp = explainer(Z.to_numpy(dtype=float), max_evals=max(500, 2 * len(cols) + 1), silent=True)
+    exp = explainer(Z.to_numpy(dtype=float), max_evals=max_evals, silent=True)
     vals = np.asarray(exp.values)
     base_vals = np.asarray(exp.base_values)
     if vals.ndim == 2:  # one output: regression, or binary P(positive)
@@ -183,6 +204,8 @@ def shap_values(
         base_vals = base_vals.reshape(-1, 1)
     if classes is None:
         out_classes, units = [None], units_reg
+    elif multilabel:
+        out_classes, units = list(classes), "probability of each label"
     elif len(classes) == 2:
         out_classes, units = [classes[1]], f"probability of {classes[1]}"
     else:
@@ -223,6 +246,64 @@ def _tree_probability(shap, est, Z, Zbg, classes):
         )
     out_base = {str(c): float(b) for c, b in zip(classes, base, strict=True)}
     return vals, list(classes), out_base, "probability of each class"
+
+
+PROBE_ROWS = 2000
+
+
+def _check_budget(f, Zbg: pd.DataFrame, predictions: int, budget: float) -> None:
+    """Raise ShapSkipped when the generic method's predictions would take longer than budget
+    seconds, timed on PROBE_ROWS rows (the permutation explainer predicts about rows x
+    evaluations x background rows)."""
+    probe = np.resize(Zbg.to_numpy(dtype=float), (PROBE_ROWS, Zbg.shape[1]))
+    start = time.perf_counter()
+    f(probe)
+    seconds = (time.perf_counter() - start) / PROBE_ROWS * predictions
+    if seconds > budget:
+        raise ShapSkipped(
+            f"generic SHAP for this model would take about {seconds / 60:.1f} minutes "
+            f"({predictions:,} predictions), over explain.shap_budget ({budget:g}s); set "
+            "explain.shap: on to run it anyway"
+        )
+
+
+def _wrapped_tree(shap, est, Z, Zbg, classes, multilabel):
+    """Exact tree SHAP for one-model-per-label (multi-label) or per-threshold (ordinal) forests:
+    each inner forest explained in probability units, then combined the way the wrapper
+    combines its probabilities (ordinal: P(class j) = P(> j-1) - P(> j)). None when the inner
+    models aren't scikit-learn forests. Raises ShapSkipped when the combination doesn't add up
+    (an ordinal forest whose threshold probabilities needed repair), since the generic method
+    would take minutes."""
+    inner = [m for m in est.models_ if not isinstance(m, float)]
+    if not inner or any(type(m).__name__ not in TREE_CLASSIFIERS for m in inner):
+        return None
+    parts, bases = [], []
+    for m in est.models_:
+        if isinstance(m, float):  # a label constant in training
+            parts.append(np.zeros((len(Z), Z.shape[1])))
+            bases.append(m)
+            continue
+        tree = _tree_probability(shap, m, Z, Zbg, [0, 1])
+        if tree is None:
+            raise ShapSkipped("tree SHAP did not add up for an inner forest")
+        parts.append(tree[0][:, :, 0])
+        bases.append(next(iter(tree[2].values())))
+    exceed, b = np.stack(parts, axis=2), np.asarray(bases)
+    if multilabel:
+        vals, base, names = exceed, b, list(classes)
+        units = "probability of each label"
+    else:
+        zero = np.zeros((*exceed.shape[:2], 1))
+        vals = np.concatenate([zero, exceed], axis=2) - np.concatenate([exceed, zero], axis=2)
+        base = np.r_[1.0, b] - np.r_[b, 0.0]
+        names = [classes[int(c)] for c in est.classes_]
+        units = "probability of each class"
+    if not np.allclose(vals.sum(axis=1) + base, est.predict_proba(Z), atol=0.01):
+        raise ShapSkipped(
+            "the forest's threshold probabilities needed repair for some rows, so exact tree "
+            "SHAP doesn't add up, and the generic method would take minutes"
+        )
+    return vals, names, {str(c): float(v) for c, v in zip(names, base, strict=True)}, units
 
 
 def _package(vals, out_classes, base, cols, origin, X, row_ids, features, method, units):

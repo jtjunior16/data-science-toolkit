@@ -312,6 +312,13 @@ class RankingConfig(_Strict):
     # within each group (drops group-wide shocks and tails); scoring always uses the raw target
 
 
+class OrdinalConfig(_Strict):
+    """Ordinal tasks: the classes from lowest to highest. Default: the training values sorted
+    (numbers numerically); give `order` for labels such as [low, medium, high]."""
+
+    order: list[Any] | None = None
+
+
 class QuantileConfig(_Strict):
     """Quantile tasks: which quantiles each model predicts. The lowest and highest levels
     bound the prediction interval (0.1 and 0.9: an 80% interval)."""
@@ -388,6 +395,9 @@ class ExplainConfig(_Strict):
 
     shap_rows: int = Field(100, ge=10)  # training rows explained
     background_rows: int = Field(50, ge=10)  # rows SHAP averages over
+    # auto only: skip SHAP for a model whose generic (permutation) SHAP is estimated to take
+    # longer than this many seconds (timed on a sample first); `on` ignores it.
+    shap_budget: float = Field(30.0, gt=0)
 
 
 class ProjectInfo(_Strict):
@@ -407,6 +417,7 @@ class Config(_Strict):
     classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
     quantile: QuantileConfig = Field(default_factory=QuantileConfig)
+    ordinal: OrdinalConfig = Field(default_factory=OrdinalConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     explain: ExplainConfig = Field(default_factory=ExplainConfig)

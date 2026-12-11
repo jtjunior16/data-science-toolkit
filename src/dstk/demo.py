@@ -16,6 +16,7 @@ SUPPORTED = (
     ProblemType.BINARY,
     ProblemType.MULTICLASS,
     ProblemType.QUANTILE,
+    ProblemType.ORDINAL,
 )
 
 
@@ -55,6 +56,10 @@ def make_tabular(
         df["target"] = signal + noise
     elif task is ProblemType.QUANTILE:
         df["target"] = signal + noise * (0.5 + 0.2 * df["x4"].to_numpy())
+    elif task is ProblemType.ORDINAL:  # ratings 1 to 5, from equal-width bands of the score
+        score = signal + noise
+        cuts = np.quantile(score, [0.15, 0.4, 0.7, 0.9])
+        df["target"] = (np.searchsorted(cuts, score) + 1).astype(int)
     elif task is ProblemType.BINARY:
         df["target"] = (signal + noise > np.median(signal)).astype(int)
     else:
@@ -186,6 +191,32 @@ def bundled_config(name: str, path: str) -> dict:
     if name == "breast_cancer":
         cfg["classification"] = {"positive_class": "malignant"}
     return cfg
+
+
+def make_multilabel(n: int = 600, n_labels: int = 4, seed: int = 0) -> pd.DataFrame:
+    """Multi-label demo from scikit-learn's make_multilabel_classification (generated, no
+    download): 10 count features `f1`..`f10` and 0/1 tags `tag_a`, `tag_b`, ... (on average 2
+    per row). A random fifth of the rows is the sealed test set (see multilabel_config)."""
+    from sklearn.datasets import make_multilabel_classification
+
+    X, Y = make_multilabel_classification(
+        n_samples=n, n_features=10, n_classes=n_labels, n_labels=2, random_state=seed
+    )
+    df = pd.DataFrame(X, columns=[f"f{i + 1}" for i in range(X.shape[1])])
+    for j in range(n_labels):
+        df[f"tag_{chr(97 + j)}"] = Y[:, j]
+    df.insert(0, "id", np.arange(n))
+    return df
+
+
+def multilabel_config(path: str, n_labels: int = 4) -> dict:
+    return {
+        "project": {"name": "demo-multilabel"},
+        "task": "multilabel",
+        "data": {"path": path},
+        "dataset": {"row_id": "id", "target": [f"tag_{chr(97 + j)}" for j in range(n_labels)]},
+        "validation": {"test": {"fraction": 0.2}},
+    }
 
 
 def quantile_config(path: str) -> dict:

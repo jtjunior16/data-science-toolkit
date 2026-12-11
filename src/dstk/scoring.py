@@ -41,6 +41,15 @@ def saved_config(cfg: Config, run_id: str) -> Config:
 
 def _outputs(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     pipe, classes, levels = bundle["pipeline"], bundle.get("classes"), bundle.get("levels")
+    labels = bundle.get("labels")
+    if labels:  # multi-label: P(label = 1) per label, and the labels called on at 0.5
+        proba = np.asarray(pipe.predict_proba(X), dtype=float)
+        out = pd.DataFrame({f"p_{t}": proba[:, j] for j, t in enumerate(labels)}, index=X.index)
+        on = proba >= 0.5
+        out["pred_labels"] = [
+            ",".join(t for t, hit in zip(labels, row, strict=True) if hit) for row in on
+        ]
+        return out
     if levels:
         q = np.asarray(pipe.predict(X), dtype=float)
         return pd.DataFrame(

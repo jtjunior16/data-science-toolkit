@@ -850,3 +850,25 @@ def interval_chart(rows: pd.DataFrame, nominal: float, middle: str, dark=False):
         "Target",
         height=440,
     )
+
+
+# --- multi-label --------------------------------------------------------------------------------
+def label_chart(df: pd.DataFrame, dark=False):
+    """Each label's ROC AUC (bars) against the no-skill 0.5 line, labels in config order."""
+    p = palette(dark)
+    fig = go.Figure(
+        go.Bar(
+            x=df["label"],
+            y=df["roc_auc"],
+            marker={"color": p["series"][0]},
+            customdata=np.c_[df["prevalence"], df["pr_auc"], df["log_loss"]],
+            hovertemplate=(
+                "%{x}<br>ROC AUC %{y:.3f}<br>Prevalence %{customdata[0]:.1%}"
+                "<br>PR AUC %{customdata[1]:.3f}<br>Log loss %{customdata[2]:.3f}<extra></extra>"
+            ),
+        )
+    )
+    fig.add_hline(y=0.5, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    fig.update_layout(bargap=0.35)
+    fig.update_yaxes(range=[0, 1.02])
+    return _layout(fig, "ROC AUC for each label (dotted line: no skill)", p, "Label", "ROC AUC")
