@@ -2,6 +2,9 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 6: the dashboard (`dstk.dashboard`: data layer, Plotly charts, five Streamlit pages, `dstk dashboard`), the glossary module, reproduction verdicts saved as `reproduction.json`, `run.decisions`. 271 tests, including every page rendered with Streamlit's AppTest for four projects and a check that every shown term is defined.
+- Rendered every chart to PNG (Kaleido) and looked at it. Fixed: an equal-aspect scatter that stretched the x-axis to -200..600, a calibration curve whose 2-row bins looked as important as 200-row bins (marker size now follows rows), a title that ran off the edge, and titles clipped at the left.
+- AppTest.from_function needs the page function's source on disk; scripts piped through stdin fail.
 - Step 5: binary and multiclass classification. One registry serves every task (`random_forest` is a regressor or a classifier depending on the task). Classifier baselines (`majority`, `single_feature`, `composite`), `logistic`, and classifier versions of every tree, boosting, k-NN, SVM and MLP model. 12 classification metrics plus reliability tables. Imbalance handling and calibration (`dstk.models.imbalance`). Breast cancer and wine demos. 240 tests.
 - Breast cancer, 5-fold log loss: majority 0.661, logistic 0.074, SVM 0.087, CatBoost 0.093, hist_gb 0.106, random forest 0.131. Wine: logistic 0.081, hist_gb 0.093.
 - On a 5%-positive dataset: balanced logistic regression without calibration had calibration error 0.355 and log loss 0.594. With calibration on the original rows it is 0.005 and 0.198.

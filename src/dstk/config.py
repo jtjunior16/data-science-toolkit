@@ -324,6 +324,7 @@ class RunConfig(_Strict):
     bootstrap: int = Field(1000, ge=0)
     alpha: float = Field(0.05, gt=0, lt=1)
     save_model: bool = True
+    decisions: str = "docs/decisions.md"  # pre-registered comparisons, shown on Integrity
 
 
 class ProjectInfo(_Strict):

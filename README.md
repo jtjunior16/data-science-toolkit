@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-5)
+## Quickstart (works today: steps 1-6)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -151,6 +151,26 @@ Classifiers report probabilities. Metrics: ROC AUC, PR AUC, log loss (primary), 
 Brier and calibration error for multiclass. Each run saves a reliability table. Weights and
 resampling only shape the model: calibration is learned on the original rows, so balanced
 and calibrated models still give probabilities that match real rates.
+
+### Dashboard (step 6)
+```bash
+uv add "data-science-toolkit[dashboard] @ git+https://github.com/jtjunior16/data-science-toolkit"
+uv run dstk dashboard demo/diabetes.yaml       # opens http://localhost:8501 (local only)
+```
+Pages adapt to the problem type:
+- **Leaderboard**: every run's primary metric with its 95% interval, the null model, skill z,
+  and which runs beat luck.
+- **Model detail**: all metrics, scores by fold, and task-specific charts: actual vs predicted
+  and residuals (regression), ROC, calibration and score distributions (binary), confusion
+  and calibration (multiclass), and the metric over time when the data has a time column.
+- **Compare**: 2-4 runs side by side, by fold, and a paired difference with a bootstrap
+  interval on the rows both runs predicted.
+- **Integrity**: trials, the luck hurdle as it rose, whether the sealed test set is still
+  unseen, reproduction checks, and the pre-registered decisions in `docs/decisions.md`.
+- **Glossary**: every term. The same definitions appear when you hover a column header or tile.
+
+Every chart has hover values and a table of its numbers. Colours follow fixed roles from a
+colour-blind-safe palette, with separate light and dark versions.
 
 ```python
 from dstk import load_config, load_data, run_checks

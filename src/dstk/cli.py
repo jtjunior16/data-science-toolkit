@@ -5,6 +5,7 @@
   dstk folds config.yaml          show the sealed test set and the cross-validation folds
   dstk run config.yaml            cross-validate the configured models and save each run
   dstk runs config.yaml           the leaderboard of saved runs, with the luck hurdle
+  dstk dashboard config.yaml      open the local dashboard (needs the `dashboard` extra)
   dstk demo regression out.parquet  write a demo dataset (and a config next to it)
 
 Later build steps add `run`, `dashboard` and `new`.
@@ -165,6 +166,35 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    import subprocess
+
+    from dstk._optional import require
+
+    require("streamlit", extra="dashboard")
+    require("plotly", extra="dashboard")
+    config = Path(args.config).resolve()
+    load_config(config)  # fail here, not inside the app, on a bad config
+    app = Path(__file__).resolve().parent / "dashboard" / "app.py"
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app),
+        "--server.port",
+        str(args.port),
+        "--browser.gatherUsageStats",
+        "false",
+        "--",
+        "--config",
+        str(config),
+    ]
+    if args.headless:
+        cmd[5:5] = ["--server.headless", "true"]
+    return subprocess.call(cmd)
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import bundled_config, demo_config, make_panel, make_tabular
 
@@ -222,6 +252,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--top", type=int, default=20)
     b.add_argument("--checks", action="store_true", help="include reproduction checks")
     b.set_defaults(func=cmd_runs)
+
+    db = sub.add_parser("dashboard", help="open the local dashboard")
+    db.add_argument("config", help="path to the project's YAML config")
+    db.add_argument("--port", type=int, default=8501)
+    db.add_argument("--headless", action="store_true", help="don't open a browser")
+    db.set_defaults(func=cmd_dashboard)
 
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument(

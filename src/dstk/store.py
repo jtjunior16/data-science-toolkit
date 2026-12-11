@@ -33,6 +33,7 @@ from dstk.metrics import METRICS, hurdle_z, p_beats_luck
 
 TRIALS = "trials.jsonl"
 CHECKS = "_checks"
+REPRODUCTION = "reproduction.json"  # a check's verdict
 FILES = ("config.yaml", "meta.json", "metrics.json", "oof.parquet", "folds.json")
 
 

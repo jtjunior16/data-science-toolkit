@@ -1,6 +1,16 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: One glossary module defines every term the dashboard shows, enforced by a test
+Asked: How do metrics and columns explain themselves?
+Chose: `dstk.glossary` holds a label and definition for every column, tile and chart term. Metric definitions are read from `dstk.metrics`, and interval columns (`<metric>_low/_high`) are derived. Every dashboard table header and tile shows its definition on hover, and the Glossary page lists them all. A test builds every table the pages show for regression, time-series regression, binary and multiclass projects and requires `glossary.missing(...)` to be empty.
+Why: Same rule as the trading dashboard. A number nobody can define gets misread, and the test stops a new column from shipping without a definition.
+
+## 2026-12-11: Dashboard palette is the data-viz reference instance, slots 1-4, light and dark
+Asked: Which colours, and how are they checked?
+Chose: The data-viz skill's validated reference palette, unchanged: blue, orange, aqua, yellow (light and dark steps), grey for references, one blue ramp for magnitude. Colour follows the run in the order picked, never its rank. Compare is capped at 4 runs. Scatter-type charts use at most 3 series (the palette's all-pairs limit), and interval charts put run names on the axis so identity is never colour alone. Every chart has a data table.
+Why: The palette's documentation records that these steps pass the colour-blind and contrast checks in both modes. The validator script needs Node.js, which isn't installed here, so it was not re-run. Any change to the colours must re-run it.
+
 ## 2026-12-11: Classification is scored on probabilities; log loss is the primary metric
 Asked: Which metric ranks classifiers and measures skill against the null model?
 Chose: Log loss for binary and multiclass, with the training class shares (`majority`) as the null model. ROC AUC, PR AUC, Brier, F1 at 0.5, accuracy, macro F1 and calibration error are reported alongside. `run.metric` can change the primary metric.

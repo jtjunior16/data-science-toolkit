@@ -1,0 +1,285 @@
+"""Plain-language definitions of every metric, column and term the toolkit shows.
+
+One source for the dashboard's hover text, its Glossary page and the CLI. Each term has:
+- label: how it is shown (column header, tile title, axis title),
+- short: one or two sentences, the hover text,
+- read: how to read it (what's good, typical ranges), where useful,
+- group: metric, run, validation, integrity, chart.
+
+Metric definitions come from `dstk.metrics` (each Metric carries its own), so a new metric is
+defined in one place. Interval columns (`<metric>_low`, `<metric>_high`) are derived.
+A test checks that every term the dashboard shows is defined here.
+"""
+
+from dataclasses import dataclass
+
+from dstk.metrics import METRICS
+
+
+@dataclass(frozen=True)
+class Term:
+    label: str
+    short: str
+    read: str = ""
+    group: str = "run"
+
+
+_RUN = {
+    "run": Term("Run", "The saved name of one model run: a folder under the runs directory."),
+    "kind": Term(
+        "Kind",
+        "trial = a scored run, counted toward the luck hurdle; check = a reproduction check "
+        "of an earlier run (not counted).",
+    ),
+    "model": Term("Model", "The model's name in the config (its `name`, else the model)."),
+    "family": Term(
+        "Family",
+        "The kind of model: baseline, linear, trees, boosting, neighbors, svm or neural net.",
+    ),
+    "task": Term("Task", "The problem type: regression, binary, multiclass, and so on."),
+    "metric": Term("Primary metric", "The metric that ranks runs and measures skill."),
+    "null": Term(
+        "Null model",
+        "The primary metric of the task's null model on the same rows: the training mean "
+        "(regression) or the training class shares (classification).",
+        "Every real model should beat this by a clear margin.",
+    ),
+    "improvement": Term(
+        "Improvement",
+        "How much better than the null model the run is, in the primary metric's units "
+        "(positive = better).",
+    ),
+    "skill_z": Term(
+        "Skill z",
+        "Improvement over the null model divided by its bootstrap standard error.",
+        "Above about 2 a run is better than the null on these rows; the luck hurdle asks for "
+        "more once many runs have been tried.",
+    ),
+    "p_beats_luck": Term(
+        "P(beats luck)",
+        "Probability the run's true skill is above the best result that luck alone would "
+        "give after all the trials so far.",
+        "0.95 or more clears the hurdle.",
+    ),
+    "beats_luck": Term(
+        "Beats luck",
+        "Yes when skill z clears the luck hurdle for the current number of trials.",
+    ),
+    "trials_at_run": Term(
+        "Trials at run", "How many scored runs existed when this run finished, itself included."
+    ),
+    "n_folds": Term("Folds", "Number of cross-validation folds the run was scored on."),
+    "seconds": Term("Seconds", "Wall-clock time for cross-validation and the final fit."),
+    "run_at": Term("Run at", "When the run finished (UTC)."),
+    "n_features": Term("Features", "Number of feature columns the model saw."),
+    "validation": Term(
+        "Validation",
+        "How rows were split into folds: random, stratified, group, walk_forward or backtest.",
+    ),
+    "seed": Term("Seed", "Random seed for splits, models and the bootstrap."),
+    "config_hash": Term("Config hash", "Short fingerprint of the full config the run used."),
+    "data_hash": Term(
+        "Data hash", "Short fingerprint of the data the run loaded; changes if the data does."
+    ),
+}
+
+_VALIDATION = {
+    "fold": Term(
+        "Fold",
+        "One cross-validation split: train on some rows, score the rest.",
+        group="validation",
+    ),
+    "n_train": Term("Train rows", "Rows the fold's model was fitted on.", group="validation"),
+    "n_valid": Term("Validation rows", "Rows the fold's model was scored on.", group="validation"),
+    "train_start": Term("Train start", "Earliest training row's time.", group="validation"),
+    "train_end": Term("Train end", "Latest training row's time.", group="validation"),
+    "valid_start": Term("Validation start", "Earliest validation row's time.", group="validation"),
+    "valid_end": Term("Validation end", "Latest validation row's time.", group="validation"),
+    "oof": Term(
+        "Out-of-fold",
+        "A prediction for a row from a model that never saw that row: every score here is "
+        "computed on these.",
+        group="validation",
+    ),
+    "interval": Term(
+        "95% interval",
+        "Bootstrap interval: the range the score would plausibly take on another sample like "
+        "this one. Rows on the same date are resampled together.",
+        group="validation",
+    ),
+}
+
+_INTEGRITY = {
+    "n_trials": Term(
+        "Trials",
+        "Every scored run so far, whatever its result. Reproduction checks don't count.",
+        "The more ideas tried, the higher the bar a result must clear.",
+        group="integrity",
+    ),
+    "hurdle_z": Term(
+        "Luck hurdle (z)",
+        "Skill z a run needs: the best z that the number of trials would give by luck alone, "
+        "plus a one-sided 95% margin (the deflated Sharpe ratio's rule).",
+        group="integrity",
+    ),
+    "luck_hurdle": Term(
+        "Luck hurdle",
+        "The primary-metric value a run must beat to clear the luck hurdle, given its own "
+        "uncertainty.",
+        group="integrity",
+    ),
+    "test_set": Term(
+        "Sealed test set",
+        "Rows held out from every choice and scored once. Opening it is recorded; a second "
+        "opening is refused.",
+        group="integrity",
+    ),
+    "opened_at": Term("Opened at", "When the sealed test set was opened (UTC).", group="integrity"),
+    "check_of": Term("Check of", "The run a reproduction check reran.", group="integrity"),
+    "matches": Term(
+        "Matches",
+        "Yes when the rerun gave the same predictions (within 1e-8) on the same data.",
+        group="integrity",
+    ),
+    "max_abs_pred_diff": Term(
+        "Max prediction difference",
+        "Largest absolute difference between the original and rerun predictions.",
+        group="integrity",
+    ),
+    "data_same": Term("Same data", "Yes when the data hash is unchanged.", group="integrity"),
+    "was": Term("Was", "The original run's primary metric.", group="integrity"),
+    "now": Term("Now", "The rerun's primary metric.", group="integrity"),
+    "decision": Term(
+        "Pre-registered decision",
+        "A comparison and its verdict rule written in docs/decisions.md before the runs, so "
+        "the result can't shape the rule.",
+        group="integrity",
+    ),
+    "trial": Term("Trial", "Order in which scored runs finished.", group="integrity"),
+}
+
+_CHART = {
+    "row_id": Term("Row id", "The row's id column from the dataset contract.", group="chart"),
+    "y_label": Term("Actual label", "The row's true class, as written in the data.", group="chart"),
+    "pred_label": Term(
+        "Predicted label", "The class with the highest predicted probability.", group="chart"
+    ),
+    "at": Term("At", "When the trial finished (UTC).", group="chart"),
+    "z": Term("Skill z", "The trial's skill z (see Skill z).", group="chart"),
+    "rows": Term(
+        "Rows", "Rows both runs predicted, used for the paired difference.", group="chart"
+    ),
+    "greater_is_better": Term(
+        "Higher is better", "Whether a higher value of the metric is better.", group="chart"
+    ),
+    "y": Term("Actual", "The observed target value.", group="chart"),
+    "pred": Term(
+        "Predicted", "The model's out-of-fold prediction (or P(positive class)).", group="chart"
+    ),
+    "residual": Term("Residual", "Actual minus predicted.", group="chart"),
+    "predicted": Term("Mean predicted", "Average predicted probability in the bin.", group="chart"),
+    "observed": Term(
+        "Observed rate",
+        "Share of rows in the bin where the event happened (or the top class was right).",
+        group="chart",
+    ),
+    "count": Term("Rows", "Number of rows.", group="chart"),
+    "bin": Term("Bin", "A range of predicted probability.", group="chart"),
+    "fpr": Term(
+        "False positive rate",
+        "Share of negative rows the model flags at a threshold.",
+        group="chart",
+    ),
+    "tpr": Term(
+        "True positive rate",
+        "Share of positive rows the model flags at a threshold (recall).",
+        group="chart",
+    ),
+    "threshold": Term(
+        "Threshold", "Probability at or above which a row is called positive.", group="chart"
+    ),
+    "actual_class": Term("Actual class", "The row's true class.", group="chart"),
+    "predicted_class": Term(
+        "Predicted class", "The class with the highest probability.", group="chart"
+    ),
+    "share": Term(
+        "Share of actual",
+        "Rows predicted as this class, as a share of the actual class's rows.",
+        group="chart",
+    ),
+    "difference": Term(
+        "Difference",
+        "First run minus second run on the same rows, in the metric's units, with a paired "
+        "bootstrap interval.",
+        "If the interval excludes 0, the gap is unlikely to be noise on these rows.",
+        group="chart",
+    ),
+    "value": Term("Value", "The metric computed on all out-of-fold rows.", group="chart"),
+    "low": Term("Low", "Lower end of the 95% bootstrap interval.", group="chart"),
+    "high": Term("High", "Upper end of the 95% bootstrap interval.", group="chart"),
+    "class": Term("Class", "A target class.", group="chart"),
+    "label": Term("Label", "A target class as written in the data.", group="chart"),
+}
+
+_METRIC_LABELS = {
+    "rmse": "RMSE",
+    "mae": "MAE",
+    "r2": "R²",
+    "spearman": "Spearman",
+    "roc_auc": "ROC AUC",
+    "pr_auc": "PR AUC",
+    "log_loss": "Log loss",
+    "brier": "Brier",
+    "f1": "F1",
+    "ece": "Calibration error",
+    "log_loss_mc": "Log loss",
+    "accuracy": "Accuracy",
+    "f1_macro": "Macro F1",
+    "roc_auc_ovr": "ROC AUC (one-vs-rest)",
+    "brier_mc": "Brier",
+    "ece_mc": "Calibration error",
+}
+
+TERMS: dict[str, Term] = {
+    **_RUN,
+    **_VALIDATION,
+    **_INTEGRITY,
+    **_CHART,
+    **{
+        name: Term(_METRIC_LABELS.get(name, name), m.definition, group="metric")
+        for name, m in METRICS.items()
+    },
+}
+
+
+def term(key: str) -> Term | None:
+    """The term for a key; `<metric>_low` / `<metric>_high` are derived from the metric."""
+    if key in TERMS:
+        return TERMS[key]
+    for end, word in (("_low", "Lower"), ("_high", "Upper")):
+        base = key.removesuffix(end)
+        if key.endswith(end) and base in METRICS:
+            label = TERMS[base].label
+            return Term(
+                f"{label} {'low' if end == '_low' else 'high'}",
+                f"{word} end of the 95% bootstrap interval for {label}.",
+                group="metric",
+            )
+    return None
+
+
+def label(key: str) -> str:
+    t = term(key)
+    return t.label if t else key
+
+
+def tip(key: str) -> str:
+    t = term(key)
+    if not t:
+        return ""
+    return f"{t.short} {t.read}".strip()
+
+
+def missing(keys) -> list[str]:
+    """Keys with no definition (the dashboard test requires this to be empty)."""
+    return [k for k in keys if term(k) is None]

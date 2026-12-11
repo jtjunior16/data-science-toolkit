@@ -13,6 +13,7 @@ Test rows are never touched here: scoring the sealed test set is a separate, one
 """
 
 import hashlib
+import json
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -41,7 +42,7 @@ from dstk.preprocess import build_preprocessor
 from dstk.problem import ProblemType
 from dstk.sealed import TRAIN, assign_split, config_hash
 from dstk.splits import Fold, describe_folds, make_splits, resolve_method, validate_folds
-from dstk.store import RunStore
+from dstk.store import REPRODUCTION, RunStore
 
 
 @dataclass
@@ -390,7 +391,7 @@ def reproduce(cfg: Config, run_id: str, df: pd.DataFrame | None = None) -> dict:
     primary = result.metrics["primary"]
     was = store.metrics(run_id)["scores"][primary]["value"]
     now = result.metrics["scores"][primary]["value"]
-    return {
+    verdict = {
         "run": run_id,
         "check": result.run_id,
         "data_same": prep.data_hash == meta["data_hash"],
@@ -400,6 +401,8 @@ def reproduce(cfg: Config, run_id: str, df: pd.DataFrame | None = None) -> dict:
         "now": now,
         "matches": diff <= 1e-8 and prep.data_hash == meta["data_hash"],
     }
+    (result.path / REPRODUCTION).write_text(json.dumps(verdict, indent=2), encoding="utf-8")
+    return verdict
 
 
 def luck_summary(cfg: Config, skill: Skill) -> dict:
