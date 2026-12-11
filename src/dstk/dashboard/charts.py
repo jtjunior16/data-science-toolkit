@@ -1,0 +1,484 @@
+"""Plotly figures for the dashboard. Pure functions: data in, figure out.
+
+Colour follows a fixed role, the same in every view:
+- a run (one series): blue. Comparing runs uses the categorical slots in a fixed order
+  (blue, orange, aqua, yellow), at most four, assigned by the order the runs were picked.
+  Colour follows the run, never its rank.
+- references (null model, the diagonal of a perfect model, the luck hurdle, zero): grey.
+- magnitude (confusion shares): one blue ramp, light to dark.
+
+Palette: the data-viz skill's validated reference instance (its light and dark steps, slots
+1-4). Scatter-type charts show at most three series (the all-pairs limit). Marks are thin
+(2px lines, 8px markers), gridlines quiet, titles say what the chart shows, every chart has
+hover values, and identity is never colour alone: run names sit on the axis or in a legend.
+"""
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+from dstk.glossary import label
+
+LIGHT = {
+    "series": ["#257de0", "#f47230", "#00b894", "#f2a600"],
+    "reference": "#8a8a8a",
+    "ramp": ["#f2f7fd", "#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#0f4a96"],
+    "grid": "#e7e7e7",
+    "axis": "#c2c2c2",
+    "text": "#191919",
+    "muted": "#666666",
+    "hover_bg": "#ffffff",
+    "hover_border": "#c2c2c2",
+}
+DARK = {
+    "series": ["#338ced", "#e76624", "#00a888", "#d28e05"],
+    "reference": "#9c9c9c",
+    "ramp": ["#1f2633", "#0e3d7e", "#1757ac", "#2370cd", "#519ced", "#9dc8f7"],
+    "grid": "#303030",
+    "axis": "#474747",
+    "text": "#efefef",
+    "muted": "#9c9c9c",
+    "hover_bg": "#262626",
+    "hover_border": "#474747",
+}
+MAX_COMPARE = 4
+MARGIN = {"l": 64, "r": 24, "t": 72, "b": 48}
+
+
+def palette(dark: bool = False) -> dict:
+    return DARK if dark else LIGHT
+
+
+def _layout(fig: go.Figure, title: str, p: dict, x_title="", y_title="", height=380):
+    fig.update_layout(
+        title={"text": title, "x": 0, "xref": "paper", "xanchor": "left", "font": {"size": 15}},
+        margin=MARGIN,
+        height=height,
+        hoverlabel={
+            "bgcolor": p["hover_bg"],
+            "bordercolor": p["hover_border"],
+            "font": {"color": p["text"], "size": 13},
+        },
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0, "title": None},
+        font={"color": p["text"]},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    axis = {
+        "gridcolor": p["grid"],
+        "linecolor": p["axis"],
+        "zerolinecolor": p["axis"],
+        "tickfont": {"color": p["muted"]},
+        "title": {"font": {"color": p["muted"]}},
+        "automargin": True,
+    }
+    fig.update_xaxes(title_text=x_title, showgrid=False, **axis)
+    fig.update_yaxes(title_text=y_title, showgrid=True, **axis)
+    return fig
+
+
+def _interval_dots(df: pd.DataFrame, colors: list[str], p: dict) -> list[go.Scatter]:
+    """One horizontal dot + 95% interval per row of df (model, value, low, high)."""
+    traces = []
+    for (_, r), color in zip(df.iterrows(), colors, strict=True):
+        traces.append(
+            go.Scatter(
+                x=[r["value"]],
+                y=[r["model"]],
+                mode="markers",
+                marker={"size": 10, "color": color, "line": {"width": 2, "color": p["hover_bg"]}},
+                error_x={
+                    "type": "data",
+                    "symmetric": False,
+                    "array": [r["high"] - r["value"]],
+                    "arrayminus": [r["value"] - r["low"]],
+                    "color": color,
+                    "thickness": 2,
+                    "width": 0,
+                },
+                name=r["model"],
+                showlegend=False,
+                customdata=[[r["low"], r["high"], r.get("extra", "")]],
+                hovertemplate=(
+                    f"<b>{r['model']}</b><br>{r.get('metric_label', '')} %{{x:.4g}}"
+                    "<br>95% interval %{customdata[0]:.4g} to %{customdata[1]:.4g}"
+                    "%{customdata[2]}<extra></extra>"
+                ),
+            )
+        )
+    return traces
+
+
+def _reference_vline(fig: go.Figure, x: float, text: str, p: dict) -> None:
+    fig.add_vline(x=x, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    fig.add_annotation(
+        x=x,
+        y=1,
+        yref="paper",
+        text=text,
+        showarrow=False,
+        xanchor="left",
+        yanchor="bottom",
+        font={"color": p["muted"], "size": 12},
+    )
+
+
+# --- leaderboard ------------------------------------------------------------------------------
+def leaderboard_chart(board: pd.DataFrame, metric: str, higher_better: bool, dark=False):
+    """Each run's primary metric with its 95% interval, best at the top; null model as a line."""
+    p = palette(dark)
+    df = board.sort_values(metric, ascending=higher_better)  # plotted bottom-up
+    plot = pd.DataFrame(
+        {
+            "model": df["model"],
+            "value": df[metric],
+            "low": df[f"{metric}_low"],
+            "high": df[f"{metric}_high"],
+            "metric_label": label(metric),
+            "extra": [
+                f"<br>skill z {z:.2f} · beats luck: {'yes' if b else 'no'}"
+                if pd.notna(z)
+                else "<br>null model"
+                for z, b in zip(df["skill_z"], df["beats_luck"], strict=True)
+            ],
+        }
+    )
+    fig = go.Figure(_interval_dots(plot, [p["series"][0]] * len(plot), p))
+    null = board["null"].dropna()
+    if len(null):
+        _reference_vline(fig, float(null.iloc[0]), "null model", p)
+    better = "higher is better" if higher_better else "lower is better"
+    title = f"{label(metric)} by run, with 95% intervals ({better})"
+    return _layout(fig, title, p, x_title=label(metric), height=max(260, 40 * len(df) + 120))
+
+
+# --- one run -------------------------------------------------------------------------------------
+def fold_chart(folds: pd.DataFrame, metric: str, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        go.Scatter(
+            x=folds["fold"].astype(str),
+            y=folds[metric],
+            mode="lines+markers",
+            line={"color": p["series"][0], "width": 2},
+            marker={"size": 8},
+            hovertemplate=f"Fold %{{x}}<br>{label(metric)} %{{y:.4g}}<extra></extra>",
+        )
+    )
+    return _layout(fig, f"{label(metric)} by fold", p, "Fold", label(metric))
+
+
+def pred_vs_actual(res: pd.DataFrame, dark=False):
+    p = palette(dark)
+    lo = float(min(res["y"].min(), res["pred"].min()))
+    hi = float(max(res["y"].max(), res["pred"].max()))
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=[lo, hi],
+                y=[lo, hi],
+                mode="lines",
+                name="perfect",
+                line={"color": p["reference"], "width": 1.5, "dash": "dot"},
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=res["pred"],
+                y=res["y"],
+                mode="markers",
+                name="rows",
+                marker={
+                    "size": 8,
+                    "color": p["series"][0],
+                    "opacity": 0.55,
+                    "line": {"width": 1, "color": p["hover_bg"]},
+                },
+                customdata=np.c_[res["row_id"].astype(str), res["fold"].astype(str)],
+                hovertemplate=(
+                    "Row %{customdata[0]} (fold %{customdata[1]})<br>"
+                    "Predicted %{x:.4g}<br>Actual %{y:.4g}<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    pad = (hi - lo) * 0.04
+    fig.update_layout(showlegend=False)
+    fig.update_xaxes(range=[lo - pad, hi + pad])
+    fig.update_yaxes(range=[lo - pad, hi + pad])  # same range on both: the diagonal is "perfect"
+    return _layout(
+        fig,
+        "Actual against out-of-fold prediction (dotted line: perfect)",
+        p,
+        "Predicted",
+        "Actual",
+        height=440,
+    )
+
+
+def residual_hist(res: pd.DataFrame, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        go.Histogram(
+            x=res["residual"],
+            marker={"color": p["series"][0], "line": {"width": 1, "color": p["hover_bg"]}},
+            hovertemplate="Residual %{x}<br>Rows %{y}<extra></extra>",
+        )
+    )
+    fig.add_vline(x=0, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    return _layout(fig, "Residuals (actual minus predicted)", p, "Residual", "Rows")
+
+
+def reliability_chart(table: pd.DataFrame, multiclass: bool, dark=False):
+    """Marker area grows with the bin's rows, so sparse, noisy bins look as light as they are."""
+    p = palette(dark)
+    counts = table["count"].to_numpy(dtype=float)
+    sizes = 8 + 14 * np.sqrt(counts / counts.max()) if len(counts) else []
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=[0, 1],
+                y=[0, 1],
+                mode="lines",
+                name="perfectly calibrated",
+                line={"color": p["reference"], "width": 1.5, "dash": "dot"},
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=table["predicted"],
+                y=table["observed"],
+                mode="lines+markers",
+                name="model",
+                line={"color": p["series"][0], "width": 2},
+                marker={"size": sizes, "line": {"width": 2, "color": p["hover_bg"]}},
+                customdata=np.c_[table["count"], table["bin"]],
+                hovertemplate=(
+                    "Bin %{customdata[1]}<br>Mean predicted %{x:.3f}<br>"
+                    "Observed %{y:.3f}<br>Rows %{customdata[0]}<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    fig.update_layout(showlegend=False)
+    fig.update_xaxes(range=[-0.02, 1.02])
+    fig.update_yaxes(range=[-0.02, 1.02])
+    what = "confidence vs accuracy" if multiclass else "predicted vs observed"
+    return _layout(
+        fig,
+        f"Calibration: {what} (dot size = rows; dotted = perfect)",
+        p,
+        "Mean predicted",
+        "Observed rate",
+        height=420,
+    )
+
+
+def roc_chart(points: pd.DataFrame, auc: float, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=[0, 1],
+                y=[0, 1],
+                mode="lines",
+                line={"color": p["reference"], "width": 1.5, "dash": "dot"},
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=points["fpr"],
+                y=points["tpr"],
+                mode="lines",
+                line={"color": p["series"][0], "width": 2, "shape": "hv"},
+                customdata=points["threshold"],
+                hovertemplate=(
+                    "Threshold %{customdata:.3f}<br>False positive rate %{x:.3f}"
+                    "<br>True positive rate %{y:.3f}<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    fig.update_layout(showlegend=False)
+    return _layout(
+        fig,
+        f"ROC curve (AUC {auc:.3f}; dotted line: no skill)",
+        p,
+        "False positive rate",
+        "True positive rate",
+        height=420,
+    )
+
+
+def score_distribution(oof: pd.DataFrame, classes: list, dark=False):
+    """Binary: P(positive) for rows of each actual class."""
+    p = palette(dark)
+    fig = go.Figure()
+    for i, cls in enumerate(classes):
+        rows = oof[oof["y"] == i]
+        fig.add_trace(
+            go.Histogram(
+                x=rows["pred"],
+                name=f"actual {cls}",
+                opacity=0.7,
+                xbins={"start": 0, "end": 1, "size": 0.05},
+                marker={"color": p["series"][i], "line": {"width": 1, "color": p["hover_bg"]}},
+                hovertemplate=f"Actual {cls}<br>P %{{x}}<br>Rows %{{y}}<extra></extra>",
+            )
+        )
+    fig.update_layout(barmode="overlay")
+    return _layout(
+        fig,
+        f"Predicted probability of {classes[1]}, by actual class",
+        p,
+        f"P({classes[1]})",
+        "Rows",
+    )
+
+
+def confusion_chart(long: pd.DataFrame, dark=False):
+    p = palette(dark)
+    wide = long.pivot(index="actual_class", columns="predicted_class", values="share")
+    counts = long.pivot(index="actual_class", columns="predicted_class", values="count")
+    ramp = p["ramp"]
+    fig = go.Figure(
+        go.Heatmap(
+            z=wide.to_numpy(),
+            x=list(wide.columns),
+            y=list(wide.index),
+            customdata=counts.to_numpy(),
+            zmin=0,
+            zmax=1,
+            colorscale=[[i / (len(ramp) - 1), c] for i, c in enumerate(ramp)],
+            xgap=2,
+            ygap=2,
+            colorbar={"title": {"text": "Share"}, "tickformat": ".0%"},
+            hovertemplate=(
+                "Actual %{y}<br>Predicted %{x}<br>Share of actual %{z:.1%}"
+                "<br>Rows %{customdata}<extra></extra>"
+            ),
+        )
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    return _layout(
+        fig,
+        "Confusion: share of each actual class by predicted class",
+        p,
+        "Predicted class",
+        "Actual class",
+        height=420,
+    )
+
+
+def metric_time_chart(df: pd.DataFrame, time_col: str, metric: str, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        go.Scatter(
+            x=df[time_col],
+            y=df[metric],
+            mode="lines+markers",
+            line={"color": p["series"][0], "width": 2},
+            marker={"size": 6},
+            customdata=df["count"],
+            hovertemplate=(
+                f"%{{x|%Y-%m-%d}}<br>{label(metric)} %{{y:.4g}}"
+                "<br>Rows %{customdata}<extra></extra>"
+            ),
+        )
+    )
+    return _layout(fig, f"{label(metric)} by validation date", p, "Date", label(metric))
+
+
+# --- compare ------------------------------------------------------------------------------------
+def compare_dots(long: pd.DataFrame, metric: str, order: list[str], dark=False):
+    """One metric for 2-4 runs, each in its slot colour (the order they were picked)."""
+    p = palette(dark)
+    df = long[long["metric"] == metric].set_index("run").loc[order].reset_index()
+    df["metric_label"] = label(metric)
+    colors = p["series"][: len(df)]
+    fig = go.Figure(_interval_dots(df.iloc[::-1], colors[::-1], p))
+    return _layout(
+        fig,
+        f"{label(metric)} with 95% intervals",
+        p,
+        label(metric),
+        height=max(240, 50 * len(df) + 120),
+    )
+
+
+def compare_folds_chart(df: pd.DataFrame, metric: str, order: list[str], dark=False):
+    p = palette(dark)
+    fig = go.Figure()
+    for i, run in enumerate(order):
+        rows = df[df["run"] == run]
+        name = rows["model"].iloc[0]
+        fig.add_trace(
+            go.Scatter(
+                x=rows["fold"].astype(str),
+                y=rows[metric],
+                mode="lines+markers",
+                name=name,
+                line={"color": p["series"][i], "width": 2},
+                marker={"size": 8},
+                hovertemplate=f"{name}<br>Fold %{{x}}<br>{label(metric)} %{{y:.4g}}<extra></extra>",
+            )
+        )
+    return _layout(fig, f"{label(metric)} by fold", p, "Fold", label(metric))
+
+
+def difference_chart(d: dict, name_a: str, name_b: str, dark=False):
+    p = palette(dark)
+    row = pd.DataFrame(
+        [
+            {
+                "model": f"{name_a} − {name_b}",
+                "value": d["difference"],
+                "low": d["low"],
+                "high": d["high"],
+                "metric_label": "Difference",
+                "extra": f"<br>{d['rows']} shared rows",
+            }
+        ]
+    )
+    fig = go.Figure(_interval_dots(row, [p["series"][0]], p))
+    _reference_vline(fig, 0.0, "no difference", p)
+    better = "higher" if d["greater_is_better"] else "lower"
+    return _layout(
+        fig,
+        f"{label(d['metric'])}: paired difference with 95% interval ({better} is better)",
+        p,
+        "Difference",
+        height=220,
+    )
+
+
+# --- integrity ----------------------------------------------------------------------------------
+def trials_chart(trials: pd.DataFrame, dark=False):
+    """Every trial's skill z in order, with the luck hurdle as it rose."""
+    p = palette(dark)
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=trials["trial"],
+                y=trials["hurdle_z"],
+                mode="lines",
+                name="luck hurdle",
+                line={"color": p["reference"], "width": 2, "shape": "hv", "dash": "dot"},
+                hovertemplate="After %{x} trials<br>Hurdle z %{y:.2f}<extra></extra>",
+            ),
+            go.Scatter(
+                x=trials["trial"],
+                y=trials["z"],
+                mode="markers",
+                name="skill z",
+                marker={
+                    "size": 9,
+                    "color": p["series"][0],
+                    "line": {"width": 2, "color": p["hover_bg"]},
+                },
+                customdata=np.c_[trials["model"], trials["run"]],
+                hovertemplate=(
+                    "Trial %{x}: %{customdata[0]}<br>Skill z %{y:.2f}"
+                    "<br>%{customdata[1]}<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    return _layout(fig, "Skill z of every trial, and the luck hurdle after each", p, "Trial", "z")

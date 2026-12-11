@@ -1,0 +1,221 @@
+"""Dashboard: every page renders for every task, and every term it shows is defined."""
+
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+pytest.importorskip("streamlit")
+pytest.importorskip("plotly")
+
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from dstk.dashboard import charts  # noqa: E402
+from dstk.dashboard import data as d  # noqa: E402
+from dstk.demo import BUNDLED, bundled_config, make_panel  # noqa: E402
+from dstk.glossary import TERMS, missing, tip  # noqa: E402
+from dstk.metrics import METRICS  # noqa: E402
+from dstk.run import reproduce, run_models  # noqa: E402
+
+PAGES = ["leaderboard", "detail", "compare", "integrity", "glossary"]
+FAST = {"bootstrap": 50}
+
+
+def _project(root, raw, df, models):
+    root.mkdir()
+    df.to_parquet(root / "data.parquet", index=False)
+    raw = {**raw, "data": {"path": "data.parquet"}, "run": FAST, "models": models}
+    (root / "config.yaml").write_text(yaml.safe_dump(raw))
+    return root / "config.yaml"
+
+
+@pytest.fixture(scope="module")
+def projects(tmp_path_factory):
+    base = tmp_path_factory.mktemp("dash")
+    out = {}
+    small_rf = {"model": "random_forest", "params": {"n_estimators": 30}}
+    for name, models in (
+        ("diabetes", ["mean", "ridge", small_rf]),
+        ("breast_cancer", ["majority", "logistic", small_rf]),
+        ("wine", ["majority", "logistic"]),
+    ):
+        out[name] = _project(
+            base / name, bundled_config(name, "data.parquet"), BUNDLED[name](), models
+        )
+    panel = {
+        "project": {"name": "panel"},
+        "task": "regression",
+        "dataset": {
+            "row_id": "id",
+            "time": "date",
+            "group": "group",
+            "target": "target",
+            "split": "split",
+        },
+        "validation": {"period": "quarter"},
+    }
+    out["panel"] = _project(base / "panel", panel, make_panel(), ["mean", "ridge"])
+    for path in out.values():
+        cfg = d.load_config(path)
+        results = run_models(cfg)
+        if path.parent.name == "diabetes":
+            reproduce(cfg, results[1].run_id)
+            docs = path.parent / "docs"
+            docs.mkdir()
+            (docs / "decisions.md").write_text(
+                "# Decisions\n\n## 2026-12-11: Ridge vs random forest\nAsked: which?\n"
+                "Chose: RF must beat ridge with a paired interval excluding 0.\n"
+            )
+    return out
+
+
+def _page_script():
+    import os
+
+    from dstk.dashboard.app import run_page
+
+    run_page(os.environ["DSTK_PAGE"])
+
+
+@pytest.mark.parametrize("page", PAGES)
+@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel"])
+def test_every_page_renders(projects, monkeypatch, name, page):
+    monkeypatch.setenv("DSTK_CONFIG", str(projects[name]))
+    monkeypatch.setenv("DSTK_PAGE", page)
+    at = AppTest.from_function(_page_script, default_timeout=120).run()
+    assert not at.exception, [e.value for e in at.exception]
+    if page in ("leaderboard", "detail", "compare", "integrity"):
+        assert len(at.get("plotly_chart")) >= 1
+
+
+def test_the_app_opens_on_the_leaderboard(projects, monkeypatch):
+    monkeypatch.setenv("DSTK_CONFIG", str(projects["diabetes"]))
+    app = os.path.join(os.path.dirname(d.__file__), "app.py")
+    at = AppTest.from_file(app, default_timeout=120).run()
+    assert not at.exception
+    assert at.title[0].value == "Leaderboard"
+
+
+def test_pages_say_when_there_are_no_runs(tmp_path, monkeypatch):
+    path = _project(
+        tmp_path / "empty", bundled_config("wine", "data.parquet"), BUNDLED["wine"](), ["majority"]
+    )
+    monkeypatch.setenv("DSTK_CONFIG", str(path))
+    for page in PAGES[:4]:
+        monkeypatch.setenv("DSTK_PAGE", page)
+        at = AppTest.from_function(_page_script, default_timeout=60).run()
+        assert not at.exception and at.info, page
+
+
+def _shown_columns(project: d.Project) -> set[str]:
+    """Every column and tile key the pages show for this project."""
+    board = d.leaderboard(project)
+    shown = set(d.leaderboard_table(board, project).columns)
+    p = project.primary
+    shown |= {
+        p,
+        f"{p}_low",
+        f"{p}_high",
+        "null",
+        "skill_z",
+        "beats_luck",
+        "improvement",
+        "n_trials",
+        "hurdle_z",
+        "test_set",
+    }
+    runs = list(board["run"])
+    det = d.run_detail(project, runs[1])
+    shown |= set(d.scores_table(det.metrics).columns) | set(det.metrics["scores"])
+    shown |= set(d.fold_scores(det.metrics).columns) | set(det.folds.columns)
+    if project.task.value == "regression":
+        shown |= set(d.residuals(det.oof).columns)
+    else:
+        shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
+        if project.task.value == "binary":
+            shown |= set(d.roc_points(det.oof).columns) | {"row_id", "y_label", "pred"}
+        else:
+            shown |= set(d.confusion(det.oof).columns)
+    shown |= set(d.metric_over_time(det.oof, project.cfg.dataset.time, p).columns)
+    shown |= set(d.trials(project).columns) | set(d.checks(project).columns)
+    shown |= set(d.compare_scores(project, runs[:2]).columns)
+    shown |= set(d.compare_folds(project, runs[:2], p).columns)
+    shown |= set(d.paired_difference(project, runs[0], runs[1], p, samples=20))
+    return shown - {project.cfg.dataset.time}  # the dataset's own time column
+
+
+@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel"])
+def test_every_shown_term_is_defined(projects, name):
+    project = d.Project.load(projects[name])
+    assert missing(_shown_columns(project)) == []
+
+
+def test_glossary_entries_are_complete():
+    for key, t in TERMS.items():
+        assert t.label and len(t.short) > 10, key
+    assert all(tip(m) for m in METRICS)
+    assert tip("rmse_low").startswith("Lower end")
+
+
+def test_roc_points_and_confusion(projects):
+    project = d.Project.load(projects["breast_cancer"])
+    run = d.leaderboard(project)["run"].iloc[0]
+    det = d.run_detail(project, run)
+    roc = d.roc_points(det.oof)
+    area = float(np.sum(np.diff(roc["fpr"]) * roc["tpr"].to_numpy()[1:]))
+    assert area == pytest.approx(det.metrics["scores"]["roc_auc"]["value"], abs=0.01)
+    wine = d.Project.load(projects["wine"])
+    conf = d.confusion(d.run_detail(wine, d.leaderboard(wine)["run"].iloc[0]).oof)
+    assert np.allclose(conf.groupby("actual_class")["share"].sum(), 1)
+
+
+def test_paired_difference_and_integrity_tables(projects):
+    project = d.Project.load(projects["diabetes"])
+    board = d.leaderboard(project)
+    best, null = board["run"].iloc[0], board[board["model"] == "mean"]["run"].iloc[0]
+    diff = d.paired_difference(project, best, null, "rmse", samples=200)
+    assert diff["difference"] < 0 and diff["high"] < 0  # clearly better than the mean
+    trials = d.trials(project)
+    assert list(trials["trial"]) == [1, 2, 3] and trials["hurdle_z"].is_monotonic_increasing
+    checks = d.checks(project)
+    assert len(checks) == 1 and bool(checks["matches"].iloc[0])
+    (dec,) = d.decisions(project)
+    assert dec.date == "2026-12-11" and "paired interval" in dec.body
+
+
+def test_charts_respect_the_series_cap():
+    long = pd.DataFrame(
+        [
+            {
+                "run": f"r{i}",
+                "model": f"m{i}",
+                "metric": "rmse",
+                "value": i,
+                "low": i - 1,
+                "high": i + 1,
+            }
+            for i in range(4)
+        ]
+    )
+    fig = charts.compare_dots(long, "rmse", [f"r{i}" for i in range(4)])
+    colors = {t.marker.color for t in fig.data}
+    assert colors == set(charts.LIGHT["series"])
+    assert charts.palette(True)["series"] != charts.palette(False)["series"]
+
+
+def test_cli_dashboard_launches_streamlit(projects, monkeypatch):
+    import subprocess
+
+    from dstk.cli import main
+
+    calls = []
+    monkeypatch.setattr(subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    assert main(["dashboard", str(projects["wine"]), "--headless", "--port", "8600"]) == 0
+    cmd = calls[0]
+    assert cmd[1:4] == ["-m", "streamlit", "run"] and cmd[-2:] == [
+        "--config",
+        str(projects["wine"].resolve()),
+    ]
+    assert "8600" in cmd and "--server.headless" in cmd

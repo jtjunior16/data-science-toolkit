@@ -1,0 +1,274 @@
+"""Data for the dashboard: pure functions from the run store to tables (no Streamlit here,
+so every table the pages show can be tested)."""
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from dstk.config import Config, load_config
+from dstk.metrics import METRICS, hurdle_z, metrics_for, primary_metric
+from dstk.problem import ProblemType
+from dstk.sealed import SealedGuard
+from dstk.store import CHECKS, REPRODUCTION, TRIALS, RunStore
+
+LEADERBOARD_COLUMNS = [
+    "model",
+    "family",
+    "skill_z",
+    "p_beats_luck",
+    "beats_luck",
+    "trials_at_run",
+    "n_folds",
+    "seconds",
+    "run",
+]
+
+
+@dataclass
+class Project:
+    cfg: Config
+    store: RunStore
+    guard: SealedGuard
+    decisions_path: Path
+
+    @classmethod
+    def load(cls, config_path: str | Path) -> "Project":
+        cfg = load_config(config_path)
+        return cls(
+            cfg,
+            RunStore.for_config(cfg),
+            SealedGuard.for_config(cfg),
+            cfg.resolve(cfg.run.decisions),
+        )
+
+    @property
+    def task(self) -> ProblemType:
+        return self.cfg.task
+
+    @property
+    def primary(self) -> str:
+        return primary_metric(self.cfg.task, self.cfg.run.metric).name
+
+    def metric_names(self) -> list[str]:
+        return [m.name for m in metrics_for(self.cfg.task)]
+
+
+# --- leaderboard ---------------------------------------------------------------------------
+def leaderboard(project: Project, include_checks: bool = False) -> pd.DataFrame:
+    board = project.store.leaderboard(include_checks)
+    if board.empty:
+        return board
+    return board[board["task"] == project.task.value].reset_index(drop=True)
+
+
+def leaderboard_table(board: pd.DataFrame, project: Project) -> pd.DataFrame:
+    """Leaderboard columns in display order: primary metric and interval first."""
+    p = project.primary
+    others = [m for m in project.metric_names() if m != p]
+    cols = ["model", p, f"{p}_low", f"{p}_high", *others, *LEADERBOARD_COLUMNS[1:]]
+    return board[[c for c in cols if c in board.columns]]
+
+
+# --- one run --------------------------------------------------------------------------------
+@dataclass
+class RunDetail:
+    meta: dict
+    metrics: dict
+    oof: pd.DataFrame
+    folds: pd.DataFrame
+
+
+def run_detail(project: Project, run_id: str) -> RunDetail:
+    s = project.store
+    path = s.path(run_id)
+    folds = pd.DataFrame(json.loads((path / "folds.json").read_text(encoding="utf-8")))
+    return RunDetail(s.meta(run_id), s.metrics(run_id), s.oof(run_id), folds)
+
+
+def scores_table(metrics: dict) -> pd.DataFrame:
+    rows = [
+        {"metric": k, "value": v["value"], "low": v["low"], "high": v["high"]}
+        for k, v in metrics["scores"].items()
+    ]
+    return pd.DataFrame(rows)
+
+
+def fold_scores(metrics: dict) -> pd.DataFrame:
+    """One row per fold, one column per metric."""
+    df = pd.DataFrame(metrics["by_fold"]).T
+    df.index.name = "fold"
+    return df.reset_index()
+
+
+def residuals(oof: pd.DataFrame) -> pd.DataFrame:
+    out = oof[["row_id", "fold", "y", "pred"]].copy()
+    out["residual"] = out["y"] - out["pred"]
+    return out
+
+
+def roc_points(oof: pd.DataFrame) -> pd.DataFrame:
+    """ROC curve of a binary run's out-of-fold P(positive)."""
+    y, p = oof["y"].to_numpy(), oof["pred"].to_numpy()
+    order = np.argsort(-p, kind="mergesort")
+    y, p = y[order], p[order]
+    distinct = np.r_[np.flatnonzero(np.diff(p)), len(p) - 1]
+    tp = np.cumsum(y)[distinct]
+    fp = (distinct + 1) - tp
+    n_pos, n_neg = max(y.sum(), 1), max(len(y) - y.sum(), 1)
+    return pd.DataFrame(
+        {
+            "threshold": np.r_[1.0, p[distinct]],
+            "fpr": np.r_[0.0, fp / n_neg],
+            "tpr": np.r_[0.0, tp / n_pos],
+        }
+    )
+
+
+def confusion(oof: pd.DataFrame) -> pd.DataFrame:
+    """Rows: actual class; columns: predicted class; values: share of the actual class."""
+    actual = oof["y_label"].astype(str)
+    predicted = oof["pred_label"].astype(str)
+    counts = pd.crosstab(actual, predicted)
+    labels = sorted(set(counts.index) | set(counts.columns))
+    counts = counts.reindex(index=labels, columns=labels, fill_value=0)
+    long = counts.stack().rename("count").reset_index()
+    long.columns = ["actual_class", "predicted_class", "count"]
+    totals = long.groupby("actual_class")["count"].transform("sum")
+    long["share"] = long["count"] / totals.where(totals > 0, 1)
+    return long
+
+
+def metric_over_time(oof: pd.DataFrame, time_col: str | None, metric: str) -> pd.DataFrame:
+    """The primary metric per validation date (time-indexed data only)."""
+    if not time_col or time_col not in oof.columns:
+        return pd.DataFrame()
+    m = METRICS[metric]
+    p_cols = [c for c in oof.columns if c.startswith("p_")]
+    rows = []
+    for t, g in oof.groupby(time_col):
+        p = g[p_cols].to_numpy() if p_cols else g["pred"].to_numpy()
+        rows.append({time_col: t, metric: m.fn(g["y"].to_numpy(), p), "count": len(g)})
+    return pd.DataFrame(rows)
+
+
+# --- compare ---------------------------------------------------------------------------------
+def compare_scores(project: Project, run_ids: list[str]) -> pd.DataFrame:
+    """Long table: run, model, metric, value, low, high."""
+    rows = []
+    for r in run_ids:
+        meta, m = project.store.meta(r), project.store.metrics(r)
+        for k, v in m["scores"].items():
+            rows.append({"run": r, "model": meta["label"], "metric": k, **v})
+    return pd.DataFrame(rows)
+
+
+def compare_folds(project: Project, run_ids: list[str], metric: str) -> pd.DataFrame:
+    rows = []
+    for r in run_ids:
+        label = project.store.meta(r)["label"]
+        for fold, vals in project.store.metrics(r)["by_fold"].items():
+            rows.append({"run": r, "model": label, "fold": fold, metric: vals.get(metric)})
+    return pd.DataFrame(rows)
+
+
+def paired_difference(
+    project: Project, a: str, b: str, metric: str, samples: int = 1000, seed: int = 0
+) -> dict:
+    """Metric(a) - metric(b) on the rows both runs predicted, with a paired bootstrap interval
+    (whole dates resampled together when the data has a time column)."""
+    oa, ob = project.store.oof(a), project.store.oof(b)
+    keys = ["row_id", "fold"]
+    p_cols = [c for c in oa.columns if c.startswith("p_")] or ["pred"]
+    merged = oa.merge(ob[[*keys, *p_cols]], on=keys, suffixes=("_a", "_b"))
+    if merged.empty:
+        raise ValueError("the two runs share no out-of-fold rows")
+    y = merged["y"].to_numpy()
+
+    def pick(suffix):
+        cols = [f"{c}_{suffix}" for c in p_cols]
+        return merged[cols[0]].to_numpy() if len(cols) == 1 else merged[cols].to_numpy()
+
+    pa, pb = pick("a"), pick("b")
+    m = METRICS[metric]
+    time_col = project.cfg.dataset.time
+    clusters = merged[time_col].to_numpy() if time_col and time_col in merged else None
+    from dstk.metrics import _boot_index  # same resampling scheme as the run scores
+
+    diff = m.fn(y, pa) - m.fn(y, pb)
+    boot = np.array(
+        [
+            m.fn(y[i], pa[i]) - m.fn(y[i], pb[i])
+            for i in _boot_index(clusters, len(y), samples, seed)
+        ]
+    )
+    lo, hi = np.nanquantile(boot, [0.025, 0.975])
+    return {
+        "metric": metric,
+        "difference": float(diff),
+        "low": float(lo),
+        "high": float(hi),
+        "rows": len(y),
+        "greater_is_better": m.greater_is_better,
+    }
+
+
+# --- integrity ---------------------------------------------------------------------------------
+def trials(project: Project) -> pd.DataFrame:
+    """The trials ledger in order, with the hurdle as it stood after each trial."""
+    path = project.store.root / TRIALS
+    if not path.exists():
+        return pd.DataFrame(columns=["trial", "run", "model", "metric", "value", "z", "hurdle_z"])
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    df = pd.DataFrame(rows)
+    df.insert(0, "trial", np.arange(1, len(df) + 1))
+    df["hurdle_z"] = [hurdle_z(n) for n in df["trial"]]
+    return df
+
+
+def checks(project: Project) -> pd.DataFrame:
+    root = project.store.root / CHECKS
+    rows = []
+    if root.exists():
+        for p in sorted(root.iterdir()):
+            if (p / REPRODUCTION).exists():
+                v = json.loads((p / REPRODUCTION).read_text(encoding="utf-8"))
+                rows.append(
+                    {
+                        "check_of": v["run"],
+                        "matches": v["matches"],
+                        "max_abs_pred_diff": v["max_abs_pred_diff"],
+                        "data_same": v["data_same"],
+                        "was": v["was"],
+                        "now": v["now"],
+                        "run": v["check"],
+                    }
+                )
+    return pd.DataFrame(
+        rows, columns=["check_of", "matches", "max_abs_pred_diff", "data_same", "was", "now", "run"]
+    )
+
+
+@dataclass(frozen=True)
+class Decision:
+    date: str
+    title: str
+    body: str
+
+
+def decisions(project: Project) -> list[Decision]:
+    """Entries of docs/decisions.md (`## YYYY-MM-DD: title` headings), newest first."""
+    path = project.decisions_path
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    out = []
+    for block in re.split(r"^## ", text, flags=re.M)[1:]:
+        head, _, body = block.partition("\n")
+        m = re.match(r"(\d{4}-\d{2}-\d{2}):?\s*(.*)", head.strip())
+        date, title = (m.group(1), m.group(2)) if m else ("", head.strip())
+        out.append(Decision(date, title, body.strip()))
+    return out
