@@ -11,6 +11,7 @@ defined in one place. Interval columns (`<metric>_low`, `<metric>_high`) are der
 A test checks that every term the dashboard shows is defined here.
 """
 
+import re
 from dataclasses import dataclass
 
 from dstk.metrics import METRICS
@@ -249,6 +250,31 @@ _CHART = {
         "Mean outcome", "Average target of the rows in the bucket.", group="chart"
     ),
     "row_id": Term("Row id", "The row's id column from the dataset contract.", group="chart"),
+    "level": Term(
+        "Quantile level",
+        "The probability a quantile prediction targets: at level 0.9, the outcome should be "
+        "at or below the prediction 90% of the time.",
+        group="chart",
+    ),
+    "order": Term(
+        "Row order", "Position of the row when sorted by its middle prediction.", group="chart"
+    ),
+    "middle": Term(
+        "Middle prediction",
+        "The prediction at the level closest to 0.5 (the median for levels 0.1, 0.5, 0.9).",
+        group="chart",
+    ),
+    "interval_low": Term(
+        "Interval low", "The row's prediction at the lowest quantile level.", group="chart"
+    ),
+    "interval_high": Term(
+        "Interval high", "The row's prediction at the highest quantile level.", group="chart"
+    ),
+    "where": Term(
+        "Where",
+        "Whether the outcome fell inside the row's prediction interval, below it or above it.",
+        group="chart",
+    ),
     "y_label": Term("Actual label", "The row's true class, as written in the data.", group="chart"),
     "pred_label": Term(
         "Predicted label", "The class with the highest predicted probability.", group="chart"
@@ -269,7 +295,8 @@ _CHART = {
     "predicted": Term("Mean predicted", "Average predicted probability in the bin.", group="chart"),
     "observed": Term(
         "Observed rate",
-        "Share of rows in the bin where the event happened (or the top class was right).",
+        "Share of rows in the bin where the event happened (or the top class was right). "
+        "For quantile calibration: share of outcomes at or below the predicted quantile.",
         group="chart",
     ),
     "count": Term("Rows", "Number of rows.", group="chart"),
@@ -332,6 +359,12 @@ _METRIC_LABELS = {
     "roc_auc_ovr": "ROC AUC (one-vs-rest)",
     "brier_mc": "Brier",
     "ece_mc": "Calibration error",
+    "pinball": "Pinball loss",
+    "interval_score": "Interval score",
+    "coverage_error": "Coverage error",
+    "width": "Interval width",
+    "qce": "Quantile calibration error",
+    "coverage": "Coverage",
 }
 
 TERMS: dict[str, Term] = {
@@ -351,6 +384,14 @@ def term(key: str) -> Term | None:
     """The term for a key; `<metric>_low` / `<metric>_high` are derived from the metric."""
     if key in TERMS:
         return TERMS[key]
+    if m := re.fullmatch(r"q(\d+(?:\.\d+)?)", key):  # quantile prediction column: q10
+        pct = m.group(1)
+        return Term(
+            f"Quantile {pct}%",
+            f"The model's out-of-fold prediction of the {pct}th percentile: the outcome "
+            f"should be at or below it {pct}% of the time.",
+            group="chart",
+        )
     for end, word in (("_low", "Lower"), ("_high", "Upper")):
         base = key.removesuffix(end)
         if key.endswith(end) and base in METRICS:

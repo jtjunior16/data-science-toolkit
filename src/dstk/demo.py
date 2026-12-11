@@ -11,7 +11,12 @@ import pandas as pd
 
 from dstk.problem import ProblemType
 
-SUPPORTED = (ProblemType.REGRESSION, ProblemType.BINARY, ProblemType.MULTICLASS)
+SUPPORTED = (
+    ProblemType.REGRESSION,
+    ProblemType.BINARY,
+    ProblemType.MULTICLASS,
+    ProblemType.QUANTILE,
+)
 
 
 def make_tabular(
@@ -21,7 +26,11 @@ def make_tabular(
     leak: bool = False,
     test_fraction: float = 0.2,
 ) -> pd.DataFrame:
-    """A demo frame for `task`. leak=True adds `leaky`, a near-copy of the target."""
+    """A demo frame for `task`. leak=True adds `leaky`, a near-copy of the target.
+
+    quantile: the noise grows with `x4` (from 0.5 to 2.5 times), so good intervals widen
+    with it; a constant-width interval is too wide for some rows and too narrow for others.
+    """
     task = ProblemType(task)
     if task not in SUPPORTED:
         raise NotImplementedError(f"no demo for {task.value} yet; supported: {list(SUPPORTED)}")
@@ -44,6 +53,8 @@ def make_tabular(
     noise = rng.normal(scale=1.0, size=n)
     if task is ProblemType.REGRESSION:
         df["target"] = signal + noise
+    elif task is ProblemType.QUANTILE:
+        df["target"] = signal + noise * (0.5 + 0.2 * df["x4"].to_numpy())
     elif task is ProblemType.BINARY:
         df["target"] = (signal + noise > np.median(signal)).astype(int)
     else:
@@ -174,6 +185,15 @@ def bundled_config(name: str, path: str) -> dict:
     }
     if name == "breast_cancer":
         cfg["classification"] = {"positive_class": "malignant"}
+    return cfg
+
+
+def quantile_config(path: str) -> dict:
+    """The diabetes data as a quantile task: an 80% prediction interval and the median."""
+    cfg = bundled_config("diabetes", path)
+    cfg["project"]["name"] = "demo-quantile"
+    cfg["task"] = "quantile"
+    cfg["quantile"] = {"levels": [0.1, 0.5, 0.9]}
     return cfg
 
 

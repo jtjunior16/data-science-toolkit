@@ -23,6 +23,8 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 
+from dstk.models.quantile import explained_model
+
 # Exact tree SHAP in probability units works for scikit-learn's forests. Boosting classifiers
 # can't give it (they explain log-odds), and multiclass CatBoost crashes SHAP's native code,
 # so they use the generic method.
@@ -111,11 +113,24 @@ def shap_values(
     features: list[str],
     classes: list | None,
     seed: int = 0,
+    output: int | None = None,
+    output_name: str | None = None,
 ) -> ShapResult:
-    """SHAP values for rows X (original features), aggregated to original features."""
+    """SHAP values for rows X (original features), aggregated to original features.
+
+    output: for a model with several outputs per row (quantile levels), the one column to
+    explain; output_name names it in the units (e.g. q50)."""
     import shap  # the `explain` extra; callers check it is installed
 
     front, est = _split_pipeline(pipe)
+    shift, units_reg = 0.0, "target units"
+    if output_name:
+        units_reg = f"target units ({output_name} prediction)"
+    if output is not None:
+        single = explained_model(est, output)
+        if single is not None:  # explain the one model behind that level (fast, exact)
+            est, shift = single
+            output = None
     Z = front.transform(X)
     Zbg = front.transform(background)
     cols = list(Z.columns)
@@ -127,7 +142,7 @@ def shap_values(
         try:
             explainer = shap.TreeExplainer(est)
             vals = np.asarray(explainer.shap_values(Z, check_additivity=False))
-            base = {"prediction": float(np.ravel(explainer.expected_value)[0])}
+            base = {"prediction": float(np.ravel(explainer.expected_value)[0]) + shift}
             return _package(
                 vals[:, :, None],
                 [None],
@@ -138,7 +153,7 @@ def shap_values(
                 row_ids,
                 features,
                 "tree",
-                "target units",
+                units_reg,
             )
         except Exception:  # unsupported model or version: fall back to the generic method
             pass
@@ -153,7 +168,8 @@ def shap_values(
     def f(arr):
         frame = pd.DataFrame(arr, columns=cols)
         if classes is None:
-            return np.asarray(est.predict(frame), dtype=float)
+            pred = np.asarray(est.predict(frame), dtype=float)
+            return pred[:, output] if output is not None else pred
         proba = np.asarray(est.predict_proba(frame), dtype=float)
         return proba[:, 1] if len(classes) == 2 else proba
 
@@ -166,13 +182,13 @@ def shap_values(
         vals = vals[:, :, None]
         base_vals = base_vals.reshape(-1, 1)
     if classes is None:
-        out_classes, units = [None], "target units"
+        out_classes, units = [None], units_reg
     elif len(classes) == 2:
         out_classes, units = [classes[1]], f"probability of {classes[1]}"
     else:
         out_classes, units = list(classes), "probability of each class"
     base = {
-        str(c) if c is not None else "prediction": float(base_vals[:, i].mean())
+        str(c) if c is not None else "prediction": float(base_vals[:, i].mean()) + shift
         for i, c in enumerate(out_classes)
     }
     return _package(

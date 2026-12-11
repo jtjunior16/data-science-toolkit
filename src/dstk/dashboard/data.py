@@ -11,6 +11,7 @@ import pandas as pd
 
 from dstk.config import Config, load_config
 from dstk.metrics import METRICS, hurdle_z, metrics_for, primary_metric
+from dstk.models.quantile import level_column, middle_level
 from dstk.problem import ProblemType
 from dstk.sealed import SealedGuard
 from dstk.store import CHECKS, REPRODUCTION, TRIALS, RunStore
@@ -142,12 +143,22 @@ def confusion(oof: pd.DataFrame) -> pd.DataFrame:
     return long
 
 
-def metric_over_time(oof: pd.DataFrame, time_col: str | None, metric: str) -> pd.DataFrame:
+def prediction_columns(oof: pd.DataFrame, levels=None) -> list[str]:
+    """The OOF columns a metric scores: quantile levels, class probabilities, or `pred`."""
+    if levels:
+        return [level_column(q) for q in levels]
+    return [c for c in oof.columns if c.startswith("p_")] or ["pred"]
+
+
+def metric_over_time(
+    oof: pd.DataFrame, time_col: str | None, metric: str, levels=None
+) -> pd.DataFrame:
     """The primary metric per validation date (time-indexed data only)."""
     if not time_col or time_col not in oof.columns:
         return pd.DataFrame()
-    m = METRICS[metric]
-    p_cols = [c for c in oof.columns if c.startswith("p_")]
+    m = METRICS[metric].bind(levels)
+    p_cols = prediction_columns(oof, levels)
+    p_cols = p_cols if len(p_cols) > 1 else []
     rows = []
     for t, g in oof.groupby(time_col):
         p = g[p_cols].to_numpy() if p_cols else g["pred"].to_numpy()
@@ -183,7 +194,8 @@ def paired_difference(
     (whole dates resampled together when the data has a time column)."""
     oa, ob = project.store.oof(a), project.store.oof(b)
     keys = ["row_id", "fold"]
-    p_cols = [c for c in oa.columns if c.startswith("p_")] or ["pred"]
+    levels = project.cfg.levels()
+    p_cols = prediction_columns(oa, levels)
     merged = oa.merge(ob[[*keys, *p_cols]], on=keys, suffixes=("_a", "_b"))
     if merged.empty:
         raise ValueError("the two runs share no out-of-fold rows")
@@ -194,7 +206,7 @@ def paired_difference(
         return merged[cols[0]].to_numpy() if len(cols) == 1 else merged[cols].to_numpy()
 
     pa, pb = pick("a"), pick("b")
-    m = METRICS[metric]
+    m = METRICS[metric].bind(levels)
     time_col = project.cfg.dataset.time
     clusters = merged[time_col].to_numpy() if time_col and time_col in merged else None
     rank_col = project.cfg.rank_column()
@@ -297,6 +309,11 @@ def shap_info(project: Project, run_id: str) -> dict | None:
     return (project.store.meta(run_id).get("explain") or {}).get("shap")
 
 
+def shap_skipped(project: Project, run_id: str) -> str | None:
+    """Why SHAP was skipped for this run (slow models under explain.shap: auto), if it was."""
+    return (project.store.meta(run_id).get("explain") or {}).get("shap_skipped")
+
+
 def importance_across_runs(project: Project, run_ids: list[str], top: int = 15) -> pd.DataFrame:
     """Permutation importance of each feature in each run (features x runs, top by mean)."""
     cols = {}
@@ -361,3 +378,30 @@ def bucket_means(oof: pd.DataFrame, group_col: str, n: int = 5) -> pd.DataFrame:
     df["bucket"] = np.minimum((pct * n).apply(np.ceil).astype(int), n).clip(lower=1)
     out = df.groupby("bucket")["y"].agg(mean_outcome="mean", count="size").reset_index()
     return out
+
+
+# --- quantile ----------------------------------------------------------------------------------
+def quantile_calibration_table(metrics: dict) -> pd.DataFrame:
+    """Per level: the share of outcomes at or below the predicted quantile."""
+    return pd.DataFrame(metrics["quantile"]["calibration"])
+
+
+def interval_rows(oof: pd.DataFrame, levels) -> pd.DataFrame:
+    """Each row's outer interval and middle prediction, sorted by the middle prediction, with
+    whether the outcome fell inside, below or above the interval."""
+    cols = [level_column(q) for q in levels]
+    mid = cols[middle_level(levels)]
+    df = oof[["row_id", "fold", "y"]].copy()
+    df["interval_low"], df["middle"], df["interval_high"] = (
+        oof[cols[0]],
+        oof[mid],
+        oof[cols[-1]],
+    )
+    df["where"] = np.select(
+        [df["y"] < df["interval_low"], df["y"] > df["interval_high"]],
+        ["below", "above"],
+        default="inside",
+    )
+    df = df.sort_values(["middle", "row_id"], kind="mergesort").reset_index(drop=True)
+    df.insert(0, "order", np.arange(1, len(df) + 1))
+    return df

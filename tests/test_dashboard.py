@@ -19,6 +19,7 @@ from dstk.demo import (  # noqa: E402
     bundled_config,
     make_panel,
     make_ranking_panel,
+    quantile_config,
     ranking_config,
 )
 from dstk.glossary import TERMS, missing, tip  # noqa: E402
@@ -76,6 +77,12 @@ def projects(tmp_path_factory):
         make_ranking_panel(n_entities=30, n_dates=40),
         ["mean", "ridge"],
     )
+    out["quantile"] = _project(
+        base / "quantile",
+        quantile_config("data.parquet"),
+        BUNDLED["diabetes"](),
+        ["marginal", "ridge", "linear_quantile"],
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -102,8 +109,11 @@ def _page_script():
     run_page(os.environ["DSTK_PAGE"])
 
 
+TASKS = ["diabetes", "breast_cancer", "wine", "panel", "ranking", "quantile"]
+
+
 @pytest.mark.parametrize("page", PAGES)
-@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel", "ranking"])
+@pytest.mark.parametrize("name", TASKS)
 def test_every_page_renders(projects, monkeypatch, name, page):
     monkeypatch.setenv("DSTK_CONFIG", str(projects[name]))
     monkeypatch.setenv("DSTK_PAGE", page)
@@ -158,13 +168,19 @@ def _shown_columns(project: d.Project) -> set[str]:
     if project.task.value == "ranking":
         col = project.cfg.rank_column()
         shown |= set(d.ic_by_group(det.oof, col).columns) | set(d.bucket_means(det.oof, col))
+    elif project.task.value == "quantile":
+        q = det.metrics["quantile"]
+        shown |= set(d.interval_rows(det.oof, q["levels"]).columns) | {"coverage"}
+        shown |= set(d.quantile_calibration_table(det.metrics).columns) | set(q["columns"])
     elif project.task.value != "regression":
         shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
         if project.task.value == "binary":
             shown |= set(d.roc_points(det.oof).columns) | {"row_id", "y_label", "pred"}
         else:
             shown |= set(d.confusion(det.oof).columns)
-    shown |= set(d.metric_over_time(det.oof, project.cfg.dataset.time, p).columns)
+    shown |= set(
+        d.metric_over_time(det.oof, project.cfg.dataset.time, p, project.cfg.levels()).columns
+    )
     shown |= set(d.trials(project).columns) | set(d.checks(project).columns)
     shown |= set(d.compare_scores(project, runs[:2]).columns)
     shown |= set(d.compare_folds(project, runs[:2], p).columns)
@@ -185,7 +201,7 @@ def _shown_columns(project: d.Project) -> set[str]:
     return shown - {project.cfg.dataset.time}  # the dataset's own time column
 
 
-@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel", "ranking"])
+@pytest.mark.parametrize("name", TASKS)
 def test_every_shown_term_is_defined(projects, name):
     project = d.Project.load(projects[name])
     assert missing(_shown_columns(project)) == []
@@ -258,3 +274,20 @@ def test_cli_dashboard_launches_streamlit(projects, monkeypatch):
         str(projects["wine"].resolve()),
     ]
     assert "8600" in cmd and "--server.headless" in cmd
+
+
+def test_quantile_interval_rows_and_charts(projects):
+    project = d.Project.load(projects["quantile"])
+    board = d.leaderboard(project)
+    best, null = board["run"].iloc[0], board[board["model"] == "marginal"]["run"].iloc[0]
+    det = d.run_detail(project, best)
+    q = det.metrics["quantile"]
+    rows = d.interval_rows(det.oof, q["levels"])
+    assert rows["middle"].is_monotonic_increasing
+    assert (rows["interval_low"] <= rows["interval_high"]).all()
+    inside = (rows["where"] == "inside").mean()
+    assert inside == pytest.approx(q["coverage"]["value"])
+    assert charts.interval_chart(rows, q["nominal"], "q50").data
+    assert charts.quantile_calibration_chart(d.quantile_calibration_table(det.metrics)).data
+    diff = d.paired_difference(project, best, null, "pinball", samples=100)
+    assert diff["difference"] < 0 and diff["high"] < 0  # clearly better than the null
