@@ -1,0 +1,48 @@
+# CI: runs on every push to main and every PR, on a fresh machine (universal-rules §6).
+# Gates: PR title and STATUS.md updated (PRs only) → secret scan (gitleaks) → lint (ruff) → tests (pytest).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]  # `edited`: title changed; `labeled`: skip-status added
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.3.3   # setup-uv has no floating v10 tag: pin the full version
+
+      - name: PR title is a Conventional Commit (it becomes the squash commit on main)
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$TITLE" > "$RUNNER_TEMP/pr-title"
+          uv run --no-project python scripts/check_commit_msg.py "$RUNNER_TEMP/pr-title"
+
+      - name: PR updates STATUS.md (universal-rules §4; the skip-status label skips this)
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-status')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --name-only "$BASE...HEAD" | grep -qx STATUS.md || { echo "::error::This PR doesn't update STATUS.md. Update it on the branch, written as it will read after the merge (universal-rules §4), or add the skip-status label."; exit 1; }
+
+      - name: Install project
+        run: uv sync --locked
+
+      - name: Secret scan (gitleaks, same config as local hooks)
+        run: uv run pre-commit run gitleaks --all-files
+
+      - name: Lint and format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Tests
+        run: uv run pytest

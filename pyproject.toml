@@ -1,0 +1,26 @@
+[project]
+name = "data-science-toolkit"
+version = "0.1.0"
+description = "A public, domain-free data-science toolkit (Python library, CLI and project template) that takes any new tabular problem to an honest, cross-validated minimum viable model in minutes."
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+    "pyyaml>=6.0.4",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
