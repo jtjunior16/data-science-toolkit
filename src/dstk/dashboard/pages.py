@@ -114,8 +114,52 @@ def detail(project: d.Project) -> None:
         st.write("Features:", ", ".join(meta["features"]))
 
 
+def _unsupervised_charts(project: d.Project, det: d.RunDetail) -> None:
+    task, oof, dark = project.task, det.oof, is_dark()
+    run_id = det.meta["run_id"]
+    emb = d.explanation(project, run_id, "embedding")
+    ref = "reference" if emb is not None and "reference" in emb.columns else None
+    if task is ProblemType.CLUSTERING and emb is not None:
+        sizes = d.cluster_sizes(emb)
+        left, right = st.columns(2)
+        with left:
+            title = "Training rows on two principal components, by cluster"
+            chart(charts.embedding_chart(emb, "cluster", title, dark), emb)
+        with right:
+            chart(charts.cluster_size_chart(sizes, dark), sizes)
+        if ref:
+            title = "The same rows by reference label"
+            chart(charts.embedding_chart(emb, ref, title, dark), emb)
+    elif task is ProblemType.PCA:
+        explained = d.explanation(project, run_id, "explained")
+        loadings = d.explanation(project, run_id, "loadings")
+        if explained is not None:
+            left, right = st.columns(2)
+            with left:
+                chart(charts.explained_chart(explained, dark), explained)
+            with right:
+                chart(charts.loadings_chart(loadings, dark), loadings)
+        if emb is not None:
+            title = "Training rows on the first two components" + (
+                ", by reference label" if ref else ""
+            )
+            chart(charts.embedding_chart(emb, ref, title, dark), emb)
+    elif task is ProblemType.ANOMALY:
+        dist = d.score_distribution(oof)
+        left, right = st.columns(2)
+        with left:
+            chart(charts.anomaly_score_chart(dist, dark), dist)
+        if emb is not None:
+            with right:
+                title = "Training rows on two principal components, by anomaly score"
+                chart(charts.embedding_chart(emb, "score", title, dark), emb)
+
+
 def _task_charts(project: d.Project, det: d.RunDetail) -> None:
     task, m, oof, dark = project.task, det.metrics, det.oof, is_dark()
+    if not task.supervised:
+        _unsupervised_charts(project, det)
+        return
     if task is ProblemType.RANKING:
         col = project.cfg.rank_column()
         ics = d.ic_by_group(oof, col)
@@ -334,6 +378,12 @@ def explain(project: d.Project) -> None:
     board = _board(project)
     if board.empty:
         st.info(NO_RUNS)
+        return
+    if not project.task.supervised:
+        st.info(
+            "Unsupervised runs have no target to explain. Model detail shows each run's map of "
+            "the rows, cluster sizes, components or anomaly scores."
+        )
         return
     runs = list(board["run"])
     run_id = st.selectbox("Run", runs, format_func=lambda r: run_label(project, r))

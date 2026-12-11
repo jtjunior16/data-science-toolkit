@@ -312,9 +312,13 @@ def cmd_screen(args: argparse.Namespace) -> int:
 
 def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import (
+        anomaly_config,
         bundled_config,
         demo_config,
+        iris_config,
+        make_anomalies,
         make_diabetes,
+        make_iris,
         make_multilabel,
         make_panel,
         make_ranking_panel,
@@ -338,6 +342,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
         df = make_multilabel(n=args.rows, seed=args.seed)
     elif args.task == "forecast":
         df = make_series(seed=args.seed)
+    elif args.task in ("clustering", "pca"):
+        df = make_iris()
+    elif args.task == "anomaly":
+        df = make_anomalies(seed=args.seed)
     elif args.task in BUNDLED:
         df = BUNDLED[args.task]()
     else:
@@ -357,6 +365,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
         cfg = multilabel_config(out.name)
     elif args.task == "forecast":
         cfg = series_config(out.name)
+    elif args.task in ("clustering", "pca"):
+        cfg = iris_config(out.name, args.task)
+    elif args.task == "anomaly":
+        cfg = anomaly_config(out.name)
     elif args.task in BUNDLED:
         cfg = bundled_config(args.task, out.name)
     else:
@@ -438,17 +450,20 @@ def build_parser() -> argparse.ArgumentParser:
             "multilabel",
             "survival",
             "forecast",
+            "clustering",
+            "pca",
+            "anomaly",
             "panel",
             "ranking",
             "quantile",
             *BUNDLED,
         ],
         help="synthetic (regression, binary, multiclass, ordinal, multilabel, survival, forecast, "
-        "panel, "
+        "anomaly, panel, "
         "ranking), "
         "a bundled "
-        "scikit-learn dataset (diabetes, breast_cancer, wine), or quantile (diabetes as a "
-        "prediction-interval task)",
+        "scikit-learn dataset (diabetes, breast_cancer, wine), quantile (diabetes as a "
+        "prediction-interval task), or clustering / pca (iris)",
     )
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)

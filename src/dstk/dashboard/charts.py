@@ -997,3 +997,143 @@ def series_error_chart(df: pd.DataFrame, group_col: str, dark=False):
     )
     fig.update_layout(bargap=0.3)
     return _layout(fig, "Forecast error by series (MAE)", p, label(group_col), "MAE")
+
+
+# --- unsupervised -------------------------------------------------------------------------------
+_SYMBOLS = ["circle", "square", "diamond", "triangle-up", "x", "star", "cross", "hexagon"]
+
+
+def embedding_chart(emb: pd.DataFrame, color: str | None, title: str, dark=False):
+    """Training rows on their first two principal components. color: a categorical column
+    (cluster, reference; four colours, then shapes) or `score` (one blue ramp)."""
+    p = palette(dark)
+    hover = "Row %{customdata}<br>x %{x:.3g}, y %{y:.3g}"
+    if color == "score":
+        fig = go.Figure(
+            go.Scatter(
+                x=emb["map_x"],
+                y=emb["map_y"],
+                mode="markers",
+                marker={
+                    "size": 8,
+                    "color": emb["score"],
+                    "colorscale": [[i / (len(p["ramp"]) - 1), c] for i, c in enumerate(p["ramp"])],
+                    "colorbar": {"title": {"text": "Score"}},
+                    "line": {"width": 1, "color": p["hover_bg"]},
+                },
+                customdata=emb["row_id"],
+                hovertemplate=hover + "<br>Score %{marker.color:.3g}<extra></extra>",
+                showlegend=False,
+            )
+        )
+    else:
+        traces = []
+        groups = sorted(emb[color].astype(str).unique()) if color else ["rows"]
+        for i, g in enumerate(groups):
+            part = emb if not color else emb[emb[color].astype(str) == g]
+            traces.append(
+                go.Scatter(
+                    x=part["map_x"],
+                    y=part["map_y"],
+                    mode="markers",
+                    name=f"{label(color) if color else ''} {g}".strip(),
+                    marker={
+                        "size": 8,
+                        "color": p["series"][i % 4],
+                        "symbol": _SYMBOLS[(i // 4) % len(_SYMBOLS)],
+                        "opacity": 0.8,
+                        "line": {"width": 1, "color": p["hover_bg"]},
+                    },
+                    customdata=part["row_id"],
+                    hovertemplate=hover + f"<br>{g}<extra></extra>",
+                )
+            )
+        fig = go.Figure(traces)
+    return _layout(fig, title, p, "Component 1", "Component 2", height=420)
+
+
+def cluster_size_chart(df: pd.DataFrame, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        go.Bar(
+            x=df["cluster"],
+            y=df["count"],
+            marker={"color": p["series"][0]},
+            hovertemplate="Cluster %{x}<br>Rows %{y}<extra></extra>",
+        )
+    )
+    fig.update_layout(bargap=0.3)
+    return _layout(fig, "Rows per cluster (final model, training rows)", p, "Cluster", "Rows")
+
+
+def explained_chart(df: pd.DataFrame, dark=False):
+    p = palette(dark)
+    fig = go.Figure(
+        go.Bar(
+            x=df["component"],
+            y=df["share"],
+            marker={"color": p["series"][0]},
+            hovertemplate="%{x}<br>Share of variance %{y:.1%}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(tickformat=".0%")
+    fig.update_layout(bargap=0.3)
+    return _layout(fig, "Share of variance each kept component explains", p, "Component", "Share")
+
+
+def loadings_chart(load: pd.DataFrame, dark=False):
+    """How much each feature weighs in each component (diverging: sign matters)."""
+    p = palette(dark)
+    feats = [c for c in load.columns if c != "component"]
+    z = load[feats].to_numpy(dtype=float)
+    top = float(np.abs(z).max()) or 1.0
+    fig = go.Figure(
+        go.Heatmap(
+            z=z,
+            x=feats,
+            y=load["component"],
+            colorscale=_diverging(p),
+            zmin=-top,
+            zmax=top,
+            xgap=1,
+            ygap=1,
+            colorbar={"title": {"text": "Loading"}},
+            hovertemplate="%{y} / %{x}<br>Loading %{z:.2f}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(tickangle=-45)
+    return _layout(fig, "Loadings: each feature's weight in each component", p, height=360)
+
+
+def anomaly_score_chart(df: pd.DataFrame, dark=False):
+    """Out-of-fold anomaly scores; split by the reference labels when there are any."""
+    p = palette(dark)
+    lo, hi = float(df["score"].min()), float(df["score"].max())
+    bins = {"start": lo, "end": hi, "size": (hi - lo) / 40 or 1.0}  # shared by both groups
+    if "reference" in df.columns:
+        traces = [
+            go.Histogram(
+                x=df.loc[df["reference"] == name, "score"],
+                xbins=bins,
+                name=name,
+                marker={"color": color, "line": {"width": 1, "color": p["hover_bg"]}},
+                opacity=0.75,
+                hovertemplate=f"{name}<br>Score %{{x}}<br>Rows %{{y}}<extra></extra>",
+            )
+            for name, color in (("normal", p["series"][0]), ("anomaly", p["series"][1]))
+        ]
+        fig = go.Figure(traces)
+        fig.update_layout(barmode="overlay")
+    else:
+        fig = go.Figure(
+            go.Histogram(
+                x=df["score"],
+                xbins=bins,
+                marker={"color": p["series"][0], "line": {"width": 1, "color": p["hover_bg"]}},
+                hovertemplate="Score %{x}<br>Rows %{y}<extra></extra>",
+            )
+        )
+    fig.update_yaxes(type="log")  # a few anomalies next to many normal rows: both readable
+    title = "Out-of-fold anomaly scores (higher = more unusual; rows on a log scale)"
+    return _layout(fig, title, p, "Score", "Rows")

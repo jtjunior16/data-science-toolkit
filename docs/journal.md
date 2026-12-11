@@ -2,6 +2,10 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 14: clustering, PCA and anomaly detection (`dstk.unsupervised`, `dstk.models.unsupervised`): held-out per-row scoring against null models, reference labels for checking only, k chosen by silhouette or BIC, row maps on two principal components, cluster sizes, PCA explained variance and loadings, anomaly score distributions, `dstk demo clustering|pca|anomaly`, scoring new rows and the sealed test.
+- Expectations before running: k-means picks 2 clusters on iris with ARI 0.5-0.7; PCA keeps 2 components over 90%; both anomaly detectors above AUC 0.9. Results: 2 clusters, ARI 0.584; 2 components, 95.9%; AUC 0.992 and 0.999.
+- PCA and LOF warned about missing feature names: rows went to the models as bare arrays. The models now get named frames, and LOF (which drops names inside score_samples) fits and scores plain arrays.
+- The anomaly histogram needed shared bins and a log count axis to show 24 anomalies next to about 450 normal rows.
 - Step 13: forecasting. `dstk.forecast` (shifted target, target time, lag / rolling / season / calendar / trend features), purged walk-forward by target time, models on the change with the current value added back, `naive` and `drift` baselines, sMAPE, `dstk demo forecast`, forecast-against-actual and error-by-series charts; `dstk folds` shows the purged folds for forecasting.
 - Expectation before running: ridge and hist_gb clearly beat naive (a covariate leads sales by 4 weeks), drift about equal to naive. Result: hist_gb MAE 7.16, random forest 7.74, ridge 8.40 (not significant), drift 9.24, naive 9.22. Ridge was weaker than expected: each store has its own level and the store isn't a feature. The whole demo ran in 15 s.
 - `dstk folds` first showed unpurged folds and no gap for forecasting because it split without the target times; it now uses the same split config as runs.

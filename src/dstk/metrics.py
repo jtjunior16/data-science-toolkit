@@ -46,6 +46,7 @@ class Metric:
     definition: str
     grouped: bool = False  # ranking metrics: fn(y, p, groups), computed within each group
     needs_levels: bool = False  # quantile metrics: fn(y, p, levels)
+    needs_reference: bool = False  # unsupervised metrics that need reference labels
     levels: tuple[float, ...] | None = None
 
     def bind(self, levels) -> "Metric":
@@ -548,6 +549,85 @@ def _smape(y: Arr, p: Arr) -> float:
     return float(np.mean(200 * np.abs(y - p)[ok] / denom[ok])) if ok.any() else float("nan")
 
 
+# unsupervised (dstk.unsupervised): p = per-row outputs, y = reference labels (or, for PCA, the
+# null's per-row error); label-based metrics are grouped by fold (cluster ids are per fold)
+TOP_ANOMALIES = 0.05
+
+
+def _by_group(fn, y: Arr, p: Arr, g: Arr) -> float:
+    vals = []
+    for key in pd.unique(g):
+        m = g == key
+        v = fn(y[m], p[m])
+        if not np.isnan(v):
+            vals.append(v)
+    return float(np.mean(vals)) if vals else float("nan")
+
+
+def _silhouette(y: Arr, p: Arr) -> float:
+    return float(np.mean(p[:, 1]))
+
+
+def _label_agreement(score_fn):
+    def fn(y: Arr, p: Arr, g: Arr) -> float:
+        def one(yy, pp):
+            ok = ~np.isnan(yy)
+            if ok.sum() < 2:
+                return float("nan")
+            return float(score_fn(yy[ok].astype(int), pp[ok, 0].astype(int)))
+
+        return _by_group(one, np.asarray(y, float), np.asarray(p, float), np.asarray(g))
+
+    return fn
+
+
+def _ari_fn(a, b):
+    from sklearn.metrics import adjusted_rand_score
+
+    return adjusted_rand_score(a, b)
+
+
+def _nmi_fn(a, b):
+    from sklearn.metrics import normalized_mutual_info_score
+
+    return normalized_mutual_info_score(a, b)
+
+
+def _recon_error(y: Arr, p: Arr) -> float:
+    return float(np.mean(p))
+
+
+def _explained(y: Arr, p: Arr) -> float:
+    base = float(np.mean(y))
+    return float(1 - np.mean(p) / base) if base > 0 else float("nan")
+
+
+def _gap_one(y: Arr, p: Arr) -> float:
+    p = np.asarray(p, float)
+    sd = p.std()
+    if sd == 0 or len(p) < 2:
+        return 0.0
+    k = max(1, int(round(TOP_ANOMALIES * len(p))))
+    order = np.sort(p)
+    return float((order[-k:].mean() - order[:-k].mean()) / sd)
+
+
+def _score_gap(y: Arr, p: Arr, g: Arr) -> float:
+    return _by_group(_gap_one, np.asarray(y, float), np.asarray(p, float), np.asarray(g))
+
+
+def _anomaly_auc(y: Arr, p: Arr, g: Arr) -> float:
+    return _by_group(_auc, np.asarray(y, float), np.asarray(p, float), np.asarray(g))
+
+
+def _anomaly_pr_auc(y: Arr, p: Arr, g: Arr) -> float:
+    return _by_group(_pr_auc, np.asarray(y, float), np.asarray(p, float), np.asarray(g))
+
+
+CLUSTERING = frozenset({ProblemType.CLUSTERING})
+PCA_TASK = frozenset({ProblemType.PCA})
+ANOMALY = frozenset({ProblemType.ANOMALY})
+
 REGRESSION = frozenset({ProblemType.REGRESSION})
 POINT = frozenset({ProblemType.REGRESSION, ProblemType.FORECAST})
 FORECAST = frozenset({ProblemType.FORECAST})
@@ -637,6 +717,79 @@ METRICS: dict[str, Metric] = {
             "Top-minus-bottom spread: mean outcome of the top 20% by score minus the bottom 20%, "
             "within each group, averaged. In target units.",
             grouped=True,
+        ),
+        Metric(
+            "silhouette",
+            _silhouette,
+            True,
+            CLUSTERING,
+            "Silhouette on held-out rows: how much closer each row is to its own cluster than "
+            "to the next nearest, from -1 to 1, averaged. 0 = no structure (one cluster).",
+        ),
+        Metric(
+            "ari",
+            _label_agreement(_ari_fn),
+            True,
+            CLUSTERING,
+            "Adjusted Rand index against the reference labels: agreement between clusters and "
+            "labels beyond chance, within each fold. 0 = chance, 1 = the same grouping.",
+            grouped=True,
+            needs_reference=True,
+        ),
+        Metric(
+            "nmi",
+            _label_agreement(_nmi_fn),
+            True,
+            CLUSTERING,
+            "Normalised mutual information between clusters and the reference labels, within "
+            "each fold. 0 = unrelated, 1 = the same grouping.",
+            grouped=True,
+            needs_reference=True,
+        ),
+        Metric(
+            "recon_error",
+            _recon_error,
+            False,
+            PCA_TASK,
+            "Reconstruction error on held-out rows: mean squared gap between each standardised "
+            "row and its rebuild from the kept components. Lower is better.",
+        ),
+        Metric(
+            "explained",
+            _explained,
+            True,
+            PCA_TASK,
+            "Share of held-out variance the kept components rebuild (1 minus the reconstruction "
+            "error over the no-component error). 0 to 1.",
+        ),
+        Metric(
+            "score_gap",
+            _score_gap,
+            True,
+            ANOMALY,
+            "Score gap: how far the top 5% anomaly scores stand above the rest, in standard "
+            "deviations, within each fold. 0 = no row stands out. A rough guide without labels.",
+            grouped=True,
+        ),
+        Metric(
+            "anomaly_auc",
+            _anomaly_auc,
+            True,
+            ANOMALY,
+            "ROC AUC of the anomaly scores against the reference labels (1 = anomaly), within "
+            "each fold: the chance a true anomaly scores above a normal row. 0.5 = no skill.",
+            grouped=True,
+            needs_reference=True,
+        ),
+        Metric(
+            "anomaly_pr_auc",
+            _anomaly_pr_auc,
+            True,
+            ANOMALY,
+            "PR AUC (average precision) of the anomaly scores against the reference labels, "
+            "within each fold. Its no-skill level is the share of anomalies.",
+            grouped=True,
+            needs_reference=True,
         ),
         Metric(
             "smape",
@@ -924,6 +1077,9 @@ PRIMARY = {
     ProblemType.MULTILABEL: "log_loss_ml",
     ProblemType.SURVIVAL: "ibs",
     ProblemType.FORECAST: "mae",
+    ProblemType.CLUSTERING: "silhouette",
+    ProblemType.PCA: "recon_error",
+    ProblemType.ANOMALY: "score_gap",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }

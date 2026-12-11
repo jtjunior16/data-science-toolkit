@@ -363,6 +363,36 @@ _CHART = {
         "A group of rows: in survival charts, a third of the rows by predicted risk.",
         group="chart",
     ),
+    "cluster": Term(
+        "Cluster", "The cluster a row is assigned to (numbers are arbitrary).", group="chart"
+    ),
+    "baseline_error": Term(
+        "Baseline error",
+        "A row's reconstruction error with no components (its distance from the training mean).",
+        group="chart",
+    ),
+    "score": Term(
+        "Anomaly score",
+        "How unusual a row looks to the model; higher = more unusual.",
+        group="chart",
+    ),
+    "reference": Term(
+        "Reference label",
+        "The dataset's label column, kept only to check unsupervised results (never fitted).",
+        group="chart",
+    ),
+    "map_x": Term(
+        "Component 1",
+        "The row's position on the first principal component of the "
+        "preprocessed features (for plotting).",
+        group="chart",
+    ),
+    "map_y": Term(
+        "Component 2", "The row's position on the second principal component.", group="chart"
+    ),
+    "component": Term(
+        "Component", "A principal component: a weighted mix of the features.", group="chart"
+    ),
     "prevalence": Term("Prevalence", "Share of rows where the label is on (1).", group="chart"),
 }
 
@@ -410,6 +440,14 @@ _METRIC_LABELS = {
     "brier_mid": "Brier (middle time)",
     "km_gap": "Calibration gap",
     "smape": "sMAPE (%)",
+    "silhouette": "Silhouette",
+    "ari": "Adjusted Rand index",
+    "nmi": "Normalised mutual information",
+    "recon_error": "Reconstruction error",
+    "explained": "Variance explained",
+    "score_gap": "Score gap",
+    "anomaly_auc": "ROC AUC (anomalies)",
+    "anomaly_pr_auc": "PR AUC (anomalies)",
 }
 
 TERMS: dict[str, Term] = {
@@ -441,6 +479,12 @@ def term(key: str) -> Term | None:
         return Term(
             f"P({key[2:]})",
             f"The out-of-fold probability of {key[2:]} (a class, or a label being on).",
+            group="chart",
+        )
+    if re.fullmatch(r"pc\d+", key):  # a principal component's value
+        return Term(
+            f"Component {key[2:]}",
+            f"The row's value on principal component {key[2:]}.",
             group="chart",
         )
     if re.fullmatch(r"s_\d+(?:\.\d+)?(?:e[+-]?\d+)?", key):  # survival prediction column

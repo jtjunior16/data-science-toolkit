@@ -16,8 +16,12 @@ from dstk.dashboard import charts  # noqa: E402
 from dstk.dashboard import data as d  # noqa: E402
 from dstk.demo import (  # noqa: E402
     BUNDLED,
+    anomaly_config,
     bundled_config,
     demo_config,
+    iris_config,
+    make_anomalies,
+    make_iris,
     make_multilabel,
     make_panel,
     make_ranking_panel,
@@ -112,6 +116,19 @@ def projects(tmp_path_factory):
     out["forecast"] = _project(
         base / "forecast", fc, make_series(n_series=3, n_weeks=80), ["naive", "ridge", "hist_gb"]
     )
+    for task in ("clustering", "pca"):
+        out[task] = _project(
+            base / task,
+            iris_config("data.parquet", task),
+            make_iris(),
+            ["one_cluster", "kmeans"] if task == "clustering" else ["no_components", "pca"],
+        )
+    out["anomaly"] = _project(
+        base / "anomaly",
+        anomaly_config("data.parquet"),
+        make_anomalies(n=300),
+        ["constant_score", "isolation_forest"],
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -149,6 +166,9 @@ TASKS = [
     "multilabel",
     "survival",
     "forecast",
+    "clustering",
+    "pca",
+    "anomaly",
 ]
 
 
@@ -159,7 +179,10 @@ def test_every_page_renders(projects, monkeypatch, name, page):
     monkeypatch.setenv("DSTK_PAGE", page)
     at = AppTest.from_function(_page_script, default_timeout=120).run()
     assert not at.exception, [e.value for e in at.exception]
-    if page in ("leaderboard", "detail", "compare", "features", "explain", "integrity"):
+    unsupervised = name in ("clustering", "pca", "anomaly")
+    if unsupervised and page == "explain":
+        assert at.info  # no target to explain: a note instead of charts
+    elif page in ("leaderboard", "detail", "compare", "features", "explain", "integrity"):
         assert len(at.get("plotly_chart")) >= 1
 
 
@@ -212,6 +235,17 @@ def _shown_columns(project: d.Project) -> set[str]:
         q = det.metrics["quantile"]
         shown |= set(d.interval_rows(det.oof, q["levels"]).columns) | {"coverage"}
         shown |= set(d.quantile_calibration_table(det.metrics).columns) | set(q["columns"])
+    elif not project.task.supervised:
+        emb = d.explanation(project, runs[1], "embedding")
+        shown |= set(emb.columns) | set(det.oof.columns)
+        if project.task.value == "clustering":
+            shown |= set(d.cluster_sizes(emb).columns)
+        elif project.task.value == "pca":
+            pca_run = board[board["model"] == "pca"]["run"].iloc[0]
+            for name in ("explained", "loadings"):
+                shown |= set(d.explanation(project, pca_run, name).columns)
+        else:
+            shown |= set(d.score_distribution(det.oof).columns)
     elif project.task.value == "forecast":
         group = project.cfg.dataset.group
         shown |= set(d.forecast_series(det.oof, group, det.oof[group].iloc[0]).columns)
@@ -241,6 +275,11 @@ def _shown_columns(project: d.Project) -> set[str]:
     for frame in (res.summary, res.by_fold, res.by_period, res.correlation, correlated_pairs(res)):
         shown |= set(frame.columns)
     shown |= {"importance"}
+    if not project.task.supervised:  # no permutation importance or SHAP without a target
+        from dstk.loaders import load_data
+
+        features = set(project.cfg.dataset.feature_columns(load_data(project.cfg)))
+        return shown - {project.cfg.dataset.time} - features  # loadings name the features
     for name in ("permutation", "shap_importance"):
         shown |= set(d.explanation(project, runs[1], name).columns)
     values = d.explanation(project, runs[1], "shap_values")
@@ -377,3 +416,20 @@ def test_forecast_series_and_errors(projects):
     errors = d.error_by_series(det.oof, "store")
     assert set(errors["store"]) == {"s0", "s1", "s2"} and errors["mae"].is_monotonic_decreasing
     assert charts.forecast_chart(rows, "s1").data and charts.series_error_chart(errors, "store")
+
+
+def test_unsupervised_tables(projects):
+    clu = d.Project.load(projects["clustering"])
+    run = d.leaderboard(clu)["run"].iloc[0]
+    emb = d.explanation(clu, run, "embedding")
+    assert {"map_x", "map_y", "cluster", "reference"} <= set(emb.columns)
+    assert d.cluster_sizes(emb)["count"].sum() == len(emb)
+    assert charts.embedding_chart(emb, "cluster", "t").data
+    pca = d.Project.load(projects["pca"])
+    run = d.leaderboard(pca)["run"].iloc[0]
+    assert charts.loadings_chart(d.explanation(pca, run, "loadings")).data
+    an = d.Project.load(projects["anomaly"])
+    det = d.run_detail(an, d.leaderboard(an)["run"].iloc[0])
+    dist = d.score_distribution(det.oof)
+    assert set(dist["reference"]) == {"normal", "anomaly"}
+    assert charts.anomaly_score_chart(dist).data

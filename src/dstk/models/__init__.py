@@ -31,12 +31,14 @@ from typing import Any
 import sklearn
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import TransformedTargetRegressor
+from sklearn.decomposition import PCA
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import (
     ExtraTreesClassifier,
     ExtraTreesRegressor,
     HistGradientBoostingClassifier,
     HistGradientBoostingRegressor,
+    IsolationForest,
     RandomForestClassifier,
     RandomForestRegressor,
 )
@@ -71,6 +73,14 @@ from dstk.models.quantile import (
     ResidualQuantiles,
 )
 from dstk.models.survival import CoxBoost, CoxPH, KaplanMeier, KNNSurvival, WeibullAFT
+from dstk.models.unsupervised import (
+    ArrayLOF,
+    AutoGaussianMixture,
+    AutoKMeans,
+    ConstantScore,
+    MeanOnly,
+    OneCluster,
+)
 from dstk.problem import ProblemType
 
 REG = ProblemType.REGRESSION
@@ -82,6 +92,7 @@ ORD = ProblemType.ORDINAL
 MULTILABEL = ProblemType.MULTILABEL
 SURV = ProblemType.SURVIVAL
 FCST = ProblemType.FORECAST  # regressors predict the change h steps ahead (dstk.forecast)
+CLUS, PCA_T, ANOM = ProblemType.CLUSTERING, ProblemType.PCA, ProblemType.ANOMALY
 CLF = (BIN, MULTI)
 
 
@@ -131,6 +142,9 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     MULTILABEL: ["majority", "logistic", "random_forest", "hist_gb"],
     SURV: ["kaplan_meier", "cox", "weibull", "knn"],
     FCST: ["naive", "drift", "ridge", "random_forest", "hist_gb"],
+    CLUS: ["one_cluster", "kmeans", "gaussian_mixture"],
+    PCA_T: ["no_components", "pca"],
+    ANOM: ["constant_score", "isolation_forest", "lof"],
 }
 NULL_MODEL = {
     REG: "mean",
@@ -142,6 +156,9 @@ NULL_MODEL = {
     MULTILABEL: "majority",
     SURV: "kaplan_meier",
     FCST: "naive",
+    CLUS: "one_cluster",
+    PCA_T: "no_components",
+    ANOM: "constant_score",
 }
 
 
@@ -524,6 +541,77 @@ register(
         "Forecasts the average change over h steps seen in training, added to today's value.",
         {FCST: Spec(_plain(DummyRegressor), {"strategy": "mean"})},
     )
+)
+
+
+# --- unsupervised ---------------------------------------------------------------------------------
+def _unsup(name, family, description, task, make, defaults=None):
+    register(ModelDef(name, family, description, {task: Spec(make, defaults or {})}))
+
+
+_unsup(
+    "one_cluster",
+    "baseline",
+    "Every row in one cluster (the clustering null model).",
+    CLUS,
+    _plain(OneCluster),
+)
+_unsup(
+    "kmeans",
+    "clustering",
+    "k-means: each row joins the nearest of k centres; k chosen by silhouette on the training "
+    "rows unless n_clusters is set.",
+    CLUS,
+    _plain(AutoKMeans, seeded=True),
+    {"n_clusters": None, "max_clusters": 8},
+)
+_unsup(
+    "gaussian_mixture",
+    "clustering",
+    "Gaussian mixture: clusters as overlapping bell shapes; the number chosen by BIC on the "
+    "training rows unless n_clusters is set.",
+    CLUS,
+    _plain(AutoGaussianMixture, seeded=True),
+    {"n_clusters": None, "max_clusters": 8},
+)
+_unsup(
+    "no_components",
+    "baseline",
+    "No components: every row rebuilt as the training mean (the PCA null model).",
+    PCA_T,
+    _plain(MeanOnly),
+)
+_unsup(
+    "pca",
+    "linear",
+    "Principal component analysis: the fewest directions that keep n_components of the "
+    "variance (a share), or that many components (a whole number).",
+    PCA_T,
+    _plain(PCA, seeded=True),
+    {"n_components": 0.9},
+)
+_unsup(
+    "constant_score",
+    "baseline",
+    "The same anomaly score for every row (the anomaly null model).",
+    ANOM,
+    _plain(ConstantScore),
+)
+_unsup(
+    "isolation_forest",
+    "trees",
+    "Isolation forest: rows that random splits isolate quickly are unusual.",
+    ANOM,
+    _plain(IsolationForest, seeded=True),
+    {"n_estimators": 200},
+)
+_unsup(
+    "lof",
+    "neighbors",
+    "Local outlier factor: rows in much sparser neighbourhoods than their neighbours are unusual.",
+    ANOM,
+    _plain(ArrayLOF),
+    {"n_neighbors": 20, "novelty": True},
 )
 
 # --- survival ----------------------------------------------------------------------------------

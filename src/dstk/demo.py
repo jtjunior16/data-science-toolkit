@@ -277,6 +277,56 @@ def series_config(path: str) -> dict:
     }
 
 
+def make_iris() -> pd.DataFrame:
+    """scikit-learn's iris data (150 flowers, bundled): clustering and PCA demo. Four
+    measurements; `species` is kept as reference labels (never used for fitting)."""
+    from sklearn.datasets import load_iris
+
+    raw = load_iris(as_frame=True)
+    df = raw.data.copy()
+    df.columns = [c.replace(" (cm)", "").replace(" ", "_") for c in df.columns]
+    df["species"] = np.asarray(raw.target_names)[raw.target]
+    df.insert(0, "id", np.arange(len(df)))
+    return df
+
+
+def iris_config(path: str, task: str = "clustering") -> dict:
+    return {
+        "project": {"name": f"demo-{task}"},
+        "task": task,
+        "data": {"path": path},
+        "dataset": {"row_id": "id", "target": "species"},
+        "validation": {"test": {"fraction": 0.2}},
+    }
+
+
+def make_anomalies(n: int = 600, share: float = 0.05, seed: int = 0) -> pd.DataFrame:
+    """Anomaly demo: three Gaussian blobs in 4 features plus a `share` of rows scattered
+    uniformly around them; `is_anomaly` (1 = scattered) is kept as reference labels."""
+    from sklearn.datasets import make_blobs
+
+    rng = np.random.default_rng(seed)
+    n_out = int(round(share * n))
+    X, _ = make_blobs(n_samples=n - n_out, n_features=4, centers=3, random_state=seed)
+    lo, hi = X.min(axis=0) - 3, X.max(axis=0) + 3
+    outliers = rng.uniform(lo, hi, size=(n_out, 4))
+    df = pd.DataFrame(np.vstack([X, outliers]), columns=[f"f{i + 1}" for i in range(4)])
+    df["is_anomaly"] = np.r_[np.zeros(n - n_out, int), np.ones(n_out, int)]
+    df = df.sample(frac=1, random_state=seed).reset_index(drop=True)
+    df.insert(0, "id", np.arange(n))
+    return df
+
+
+def anomaly_config(path: str) -> dict:
+    return {
+        "project": {"name": "demo-anomaly"},
+        "task": "anomaly",
+        "data": {"path": path},
+        "dataset": {"row_id": "id", "target": "is_anomaly"},
+        "validation": {"test": {"fraction": 0.2}},
+    }
+
+
 def quantile_config(path: str) -> dict:
     """The diabetes data as a quantile task: an 80% prediction interval and the median."""
     cfg = bundled_config("diabetes", path)

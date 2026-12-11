@@ -41,6 +41,10 @@ def saved_config(cfg: Config, run_id: str) -> Config:
 
 
 def _outputs(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
+    if bundle.get("task") in ("clustering", "pca", "anomaly"):
+        from dstk.unsupervised import new_outputs
+
+        return new_outputs(bundle, X)
     pipe, classes, levels = bundle["pipeline"], bundle.get("classes"), bundle.get("levels")
     times = bundle.get("times")
     if times:  # survival: S(t) at each prediction time
@@ -142,10 +146,29 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
     with open_test_set(prep.df, saved, note=note or f"dstk test {run_id}") as sealed:
         rows = np.flatnonzero((prep.labels == TEST).to_numpy())
         rows = R._has_target(prep, rows)
-        X = prep.df.iloc[rows]
-        out = R.predict(prep, bundle["pipeline"], X)
         null_rows = R._has_target(prep, np.flatnonzero((prep.labels == TRAIN).to_numpy()))
         null_model = R.fit_pipeline(prep, ModelEntry(model=NULL_MODEL[saved.task]), null_rows)
+        if not saved.task.supervised:
+            from dstk import unsupervised
+
+            block = unsupervised.test_block(prep, bundle["pipeline"], null_model, rows)
+            primary_name = block["primary"]
+            result = {
+                "run": run_id,
+                "model": meta["label"],
+                "task": saved.task.value,
+                "scored_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "n_test": len(rows),
+                "n_train": int(len(sealed.train)),
+                "primary": primary_name,
+                "cv_value": store.metrics(run_id)["scores"][primary_name]["value"],
+                "scores": block["scores"],
+                "skill": block["skill"],
+            }
+            sealed.record(result)
+            return result
+        X = prep.df.iloc[rows]
+        out = R.predict(prep, bundle["pipeline"], X)
         null_out = R.predict(prep, null_model, X)
         y = R._y(prep, rows)
         if prep.classes is not None and len(prep.classes) == 2:
