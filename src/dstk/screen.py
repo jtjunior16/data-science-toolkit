@@ -136,7 +136,9 @@ def screen(prep) -> ScreenResult:
     """Screen the features of a prepared run (dstk.run.prepare): training rows only."""
     cfg, df, task = prep.cfg, prep.df, prep.cfg.task
     train = np.flatnonzero(prep.labels.to_numpy() == TRAIN)
-    if prep.codes is not None:
+    if not task.supervised:  # no target: no signal column, correlations and VIF only
+        y_all = np.full(len(df), np.nan)
+    elif prep.codes is not None:
         y_all = prep.codes
     elif prep.multilabel is not None:
         y_all = df[prep.multilabel].to_numpy(dtype=float)

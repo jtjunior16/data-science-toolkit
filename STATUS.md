@@ -2,7 +2,7 @@
 _Last saved: 2026-12-11 · Updated in every PR and by /project-format-toolkit:save-state._
 
 ## Where things stand
-Steps 1-13 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval), survival and forecasting projects**: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
+Steps 1-14 of 15 done (`docs/roadmap.md`). **Every planned problem type works**: regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction intervals), survival, forecasting, clustering, PCA and anomaly detection: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
 - Steps 1-3: package, config, loaders, data checks; point-in-time features with leakage tests; validation (walk-forward with purge/embargo and more) and the sealed test set.
 - Steps 4-5: models, metrics with bootstrap intervals, skill against the null model, the luck hurdle, the experiment store; classification with imbalance handling and calibration.
 - Steps 6-7: the dashboard (Leaderboard, Model detail, Compare, Features, Explainability, Integrity, Glossary); permutation importance, SHAP, feature screening, in-fold selection.
@@ -12,10 +12,10 @@ Steps 1-13 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary,
 - Step 11 (#11): ordinal (per-threshold classifiers, regression with residual probabilities; RPS, MAE in classes, weighted kappa) and multi-label (one classifier per label; per-label scores); a timed SHAP budget (`explain.shap_budget`).
 - Step 12 (#12): survival (Kaplan-Meier, Cox, Weibull, k-NN, boosted Cox; censoring-weighted integrated Brier, C-index), risk-group and calibration charts. Lighter dev loop: fast demo profile, full suite in CI.
 - Step 13 (#13): forecasting (shifted target, purged walk-forward, models on the change, naive and drift baselines), forecast and error-by-series charts.
+- Step 14 (#14): clustering, PCA and anomaly detection, scored on held-out rows against null models; optional reference labels; row maps, loadings and score charts.
 
 ## Next steps
-1. Step 14: clustering, PCA, anomaly detection (iris, `make_blobs`).
-2. Step 15: the project template CLI (`data-science-toolkit new`), docs, README with screenshots.
+1. Step 15: the project template CLI (`data-science-toolkit new`), docs, README with screenshots.
 3. Small fix: `dstk runs` should list only the config's own task when projects share a runs folder.
 
 ## Open questions

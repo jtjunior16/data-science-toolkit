@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval), survival and forecasting problems (steps 1-13 of 15). Unsupervised tasks and the project template are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for every planned problem type: regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction intervals), survival, forecasting, clustering, PCA and anomaly detection (steps 1-14 of 15). The project template CLI is next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-13)
+## Quickstart (works today: steps 1-14)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -341,6 +341,28 @@ value and add it back, so tree models can follow a trend; `naive` (no change) is
 `drift` (the average change) a second baseline. Metrics: MAE (primary), RMSE, sMAPE. `dstk
 score` on the full history returns the forecasts for the latest rows with their
 `forecast_time`.
+
+### Clustering, PCA and anomaly detection (step 14)
+```bash
+uv run dstk demo clustering demo/iris.parquet     # iris; species kept as reference labels
+uv run dstk demo pca demo/iris_pca.parquet
+uv run dstk demo anomaly demo/anomaly.parquet     # blobs plus 5% scattered outliers
+```
+```yaml
+task: clustering          # or pca, anomaly
+dataset:
+  target: species         # optional reference labels: scored against, never fitted
+models:
+  - kmeans                # k chosen by silhouette on the training rows; or {model: kmeans, params: {n_clusters: 3}}
+  - gaussian_mixture      # number of clusters chosen by BIC
+```
+There is no target, so each fold fits on its training rows and measures its held-out rows
+against a null model, row by row: silhouette for clustering (null: one cluster), reconstruction
+error for PCA (null: no components), and for anomaly detection the score gap, or ROC / PR AUC
+when reference labels exist (null: the same score for everyone). Bootstrap intervals, skill z
+and the luck hurdle work as for supervised runs. Model detail shows the training rows on two
+principal components by cluster or anomaly score, cluster sizes, PCA loadings and the anomaly
+score distribution. `dstk score` assigns clusters, components or scores to new rows.
 
 SHAP has a time budget: under `explain.shap: auto` the toolkit times a sample of predictions
 first and skips the generic method when it would take longer than `explain.shap_budget`

@@ -153,6 +153,8 @@ def truth(oof: pd.DataFrame) -> np.ndarray:
     matrix of `y_<label>` columns (multi-label)."""
     if "event" in oof.columns:
         return oof[["y", "event"]].to_numpy(dtype=float)
+    if "baseline_error" in oof.columns:  # PCA: the null's per-row error
+        return oof["baseline_error"].to_numpy(dtype=float)
     if "y" in oof.columns:
         return oof["y"].to_numpy()
     return oof[[c for c in oof.columns if c.startswith("y_") and c != "y_label"]].to_numpy()
@@ -165,6 +167,9 @@ def prediction_columns(oof: pd.DataFrame, levels=None) -> list[str]:
     survival = [c for c in oof.columns if c.startswith("s_")]
     if survival:
         return survival
+    for cols in (["cluster", "silhouette"], ["recon_error"], ["score"]):  # unsupervised
+        if cols[0] in oof.columns:
+            return cols
     return [c for c in oof.columns if c.startswith("p_")] or ["pred"]
 
 
@@ -243,6 +248,8 @@ def paired_difference(
     g = merged[rank_col].to_numpy() if rank_col and rank_col in merged else None
     if g is not None:
         clusters = g
+    if not project.task.supervised:  # label-based metrics are computed within folds
+        g = merged["fold"].to_numpy()
     from dstk.metrics import _boot_index  # same resampling scheme as the run scores
 
     def gi(i):
@@ -483,3 +490,19 @@ def error_by_series(oof: pd.DataFrame, group_col: str) -> pd.DataFrame:
     err = (oof["y"] - oof["pred"]).abs()
     out = err.groupby(oof[group_col]).agg(mae="mean", count="size")
     return out.sort_values("mae", ascending=False).rename_axis(group_col).reset_index()
+
+
+# --- unsupervised ------------------------------------------------------------------------------
+def cluster_sizes(emb: pd.DataFrame) -> pd.DataFrame:
+    """Rows per cluster of the final model, largest first."""
+    out = emb["cluster"].value_counts().rename_axis("cluster").reset_index(name="count")
+    out["cluster"] = out["cluster"].astype(str)
+    return out
+
+
+def score_distribution(oof: pd.DataFrame) -> pd.DataFrame:
+    """Out-of-fold anomaly scores, labelled by the reference labels when there are any."""
+    out = oof[["row_id", "fold", "score"]].copy()
+    if "y" in oof.columns and oof["y"].notna().any():
+        out["reference"] = np.where(oof["y"] == 1, "anomaly", "normal")
+    return out

@@ -94,6 +94,8 @@ class Prepared:
     event: str | None = None  # survival: the event column (1 = seen, 0 = censored)
     times: tuple[float, ...] | None = None  # survival: the times models predict S(t) at
     forecast_now: str | None = None  # forecast: the current-value column added back
+    reference: np.ndarray | None = None  # unsupervised: reference labels as numbers (scoring)
+    reference_labels: np.ndarray | None = None  # unsupervised: reference labels as written
 
     @property
     def grid(self) -> tuple[float, ...] | None:
@@ -104,6 +106,10 @@ class Prepared:
 
 
 def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
+    if not cfg.task.supervised:  # clustering, PCA, anomaly: no target (dstk.unsupervised)
+        from dstk import unsupervised
+
+        return unsupervised.prepare(cfg, df)
     multi = cfg.task is ProblemType.MULTILABEL
     if not cfg.task.supervised or (len(cfg.dataset.targets) != 1 and not multi):
         raise NotImplementedError("`dstk run` supports supervised tasks only so far")
@@ -254,6 +260,8 @@ def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
                 est, cc.class_weight, cc.resample, cc.calibrate, random_state=cfg.seed
             )
     steps = [("preprocess", pre)]
+    if entry.select and not cfg.task.supervised:
+        raise ValueError("in-fold feature selection (select) needs a target")
     if entry.select and prep.times is not None:
         raise ValueError("in-fold feature selection (select) isn't available for survival yet")
     if entry.select:
@@ -265,6 +273,8 @@ def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
 
 
 def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
+    if not prep.cfg.task.supervised:
+        return rows
     if prep.codes is not None:
         return rows[~np.isnan(prep.codes[rows])]
     if prep.multilabel is not None:
@@ -312,7 +322,10 @@ def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipelin
         tuned, _ = tune(prep, entry, rows)
         entry = entry.model_copy(update={"params": {**entry.params, **tuned}, "tune": False})
     pipe = make_pipeline(prep, entry)
-    y = prep.train_y[rows] if prep.train_y is not None else _y(prep, rows)
+    if not prep.cfg.task.supervised:
+        y = None
+    else:
+        y = prep.train_y[rows] if prep.train_y is not None else _y(prep, rows)
     pipe.fit(prep.df.iloc[rows][prep.features], y)
     if tuned is not None:
         pipe.dstk_tuned_ = tuned  # what the inner search chose, for the run's metadata
@@ -322,6 +335,10 @@ def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipelin
 def pred_columns(prep: Prepared) -> list[str]:
     """OOF prediction columns: `pred` (regression, binary P(positive)), one per class
     (multiclass) or one per quantile level (`q10`, `q50`, ...)."""
+    if not prep.cfg.task.supervised:
+        from dstk.unsupervised import output_columns
+
+        return output_columns(prep.cfg.task)
     if prep.levels is not None:
         return [level_column(q) for q in prep.levels]
     if prep.multilabel is not None:
@@ -379,6 +396,10 @@ def cross_validate(
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """Out-of-fold predictions for every train row with a target, and (optionally)
     permutation importance per fold and feature."""
+    if not prep.cfg.task.supervised:
+        from dstk import unsupervised
+
+        return unsupervised.cross_validate(prep, entry)
     d = prep.cfg.dataset
     ex = prep.cfg.explain
     rng = np.random.default_rng(prep.cfg.seed)
@@ -448,6 +469,10 @@ def _rank_groups(prep: Prepared, frame: pd.DataFrame) -> np.ndarray | None:
 
 def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     cfg = prep.cfg
+    if not cfg.task.supervised:
+        from dstk import unsupervised
+
+        return unsupervised.evaluate(prep, oof)
     metrics = metrics_for(cfg.task, prep.grid)
     primary = primary_metric(cfg.task, cfg.run.metric, prep.grid)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
@@ -629,11 +654,17 @@ def run_one(
     explaining = not check_of
     oof, perm = cross_validate(prep, entry, importance=explaining and cfg.explain.permutation)
     metrics = evaluate(prep, oof)
-    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble"
+    supervised = cfg.task.supervised
+    use_shap = explaining and supervised and shap_enabled(cfg) and entry.model != "ensemble"
     bundle = None
-    if not check_of and (cfg.run.save_model or use_shap):
+    if not check_of and (cfg.run.save_model or use_shap or not supervised):
         bundle = fit_final(prep, entry)
-    explanations = explain_run(prep, bundle, perm, use_shap) if explaining else {}
+    if explaining and not supervised:  # a map of the rows from the final model
+        from dstk import unsupervised
+
+        explanations = unsupervised.explain(prep, bundle)
+    else:
+        explanations = explain_run(prep, bundle, perm, use_shap) if explaining else {}
     kind = "check" if check_of else "trial"
     run_id, path = store.new_dir(entry.label, check_of)
     trials = store.n_trials() + (0 if check_of else 1)
