@@ -2,7 +2,7 @@
 _Last saved: 2026-12-11 · Updated in every PR and by /project-format-toolkit:save-state._
 
 ## Where things stand
-Steps 1-11 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary, multiclass, ordinal, multi-label, ranking and quantile (prediction-interval) projects**: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
+Steps 1-12 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval) and survival projects**: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
 - Steps 1-3: package, config, loaders, data checks; point-in-time features with leakage tests; validation (walk-forward with purge/embargo and more) and the sealed test set.
 - Steps 4-5: models, metrics with bootstrap intervals, skill against the null model, the luck hurdle, the experiment store; classification with imbalance handling and calibration.
 - Steps 6-7: the dashboard (Leaderboard, Model detail, Compare, Features, Explainability, Integrity, Glossary); permutation importance, SHAP, feature screening, in-fold selection.
@@ -10,10 +10,11 @@ Steps 1-11 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary,
 - Step 9: ranking (IC, Newey-West t, hit rate, NDCG, spread), ranking within dates or groups, rank-transformed training target, ranking demo and charts.
 - Step 10 (#10): quantile regression (prediction intervals): native quantile models, residual quantiles for every regressor, pinball and coverage metrics, interval and calibration charts, `dstk demo quantile`.
 - Step 11 (#11): ordinal (per-threshold classifiers, regression with residual probabilities; RPS, MAE in classes, weighted kappa) and multi-label (one classifier per label; per-label scores); a timed SHAP budget (`explain.shap_budget`).
+- Step 12 (#12): survival (Kaplan-Meier, Cox, Weibull, k-NN, boosted Cox; censoring-weighted integrated Brier, C-index), risk-group and calibration charts. Lighter dev loop: fast demo profile, full suite in CI.
 
 ## Next steps
-1. Step 12: survival / time-to-event (synthetic censored data).
-2. Steps 13-15: forecasting, unsupervised, then the project template CLI and docs.
+1. Step 13: time-series forecasting (single and many series).
+2. Steps 14-15: unsupervised, then the project template CLI and docs.
 3. Small fix: `dstk runs` should list only the config's own task when projects share a runs folder.
 
 ## Open questions

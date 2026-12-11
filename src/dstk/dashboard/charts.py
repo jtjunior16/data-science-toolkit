@@ -872,3 +872,71 @@ def label_chart(df: pd.DataFrame, dark=False):
     fig.update_layout(bargap=0.35)
     fig.update_yaxes(range=[0, 1.02])
     return _layout(fig, "ROC AUC for each label (dotted line: no skill)", p, "Label", "ROC AUC")
+
+
+# --- survival -----------------------------------------------------------------------------------
+def survival_calibration_chart(table: pd.DataFrame, dark=False):
+    """Mean predicted survival (line) against the observed Kaplan-Meier survival (dots)."""
+    p = palette(dark)
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=table["time"],
+                y=table["observed"],
+                mode="lines+markers",
+                name="observed (Kaplan-Meier)",
+                line={"color": p["reference"], "width": 2, "dash": "dot"},
+                marker={"size": 8, "color": p["reference"]},
+                hovertemplate="Time %{x:.4g}<br>Observed %{y:.1%}<extra></extra>",
+            ),
+            go.Scatter(
+                x=table["time"],
+                y=table["predicted"],
+                mode="lines+markers",
+                name="mean predicted",
+                line={"color": p["series"][0], "width": 2},
+                marker={"size": 8, "line": {"width": 2, "color": p["hover_bg"]}},
+                hovertemplate="Time %{x:.4g}<br>Mean predicted %{y:.1%}<extra></extra>",
+            ),
+        ]
+    )
+    fig.update_yaxes(range=[0, 1.02], tickformat=".0%")
+    fig.update_layout(legend={"traceorder": "normal"})
+    return _layout(
+        fig,
+        "Calibration: mean predicted survival against observed (dotted)",
+        p,
+        "Time",
+        "Share with no event yet",
+        height=400,
+    )
+
+
+def risk_group_chart(long: pd.DataFrame, dark=False):
+    """Observed survival of each third of predicted risk: well-separated curves, in order,
+    mean the model sorts rows by risk."""
+    p = palette(dark)
+    traces = []
+    for g, color in zip(dict.fromkeys(long["group"]), p["series"][:3], strict=False):  # noqa: B905
+        part = long[long["group"] == g]
+        traces.append(
+            go.Scatter(
+                x=part["time"],
+                y=part["survival"],
+                mode="lines",
+                line={"color": color, "width": 2, "shape": "hv"},
+                name=f"{g} ({int(part['count'].iloc[0])} rows)",
+                hovertemplate=f"{g}<br>Time %{{x:.4g}}<br>Observed %{{y:.1%}}<extra></extra>",
+            )
+        )
+    fig = go.Figure(traces)
+    fig.update_yaxes(range=[0, 1.02], tickformat=".0%")
+    fig.update_layout(legend={"traceorder": "normal"})
+    return _layout(
+        fig,
+        "Observed survival by predicted risk group (thirds of the out-of-fold risk)",
+        p,
+        "Time",
+        "Share with no event yet",
+        height=400,
+    )

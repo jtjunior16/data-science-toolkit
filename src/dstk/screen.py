@@ -64,6 +64,16 @@ def _eta2(values: np.ndarray, groups: np.ndarray) -> float:
 
 
 def signal(x: pd.Series, y: np.ndarray, task: ProblemType, categorical: bool) -> float:
+    if task is ProblemType.SURVIVAL:  # y = [duration, event]: 2 * C-index - 1, x as risk
+        ok = x.notna().to_numpy() & ~np.isnan(np.asarray(y, float)).any(axis=1)
+        if categorical or ok.sum() < 10:
+            return np.nan
+        xf = x[ok].to_numpy(dtype=float)
+        if np.std(xf) == 0:
+            return np.nan
+        from dstk.metrics import _c_index
+
+        return float(2 * _c_index(np.asarray(y)[ok], -xf[:, None], [1.0]) - 1)
     if np.ndim(y) == 2:  # multi-label: mean strength over the labels, each a binary target
         vals = [abs(signal(x, y[:, j], ProblemType.BINARY, categorical)) for j in range(y.shape[1])]
         vals = [v for v in vals if not np.isnan(v)]
@@ -130,6 +140,8 @@ def screen(prep) -> ScreenResult:
         y_all = prep.codes
     elif prep.multilabel is not None:
         y_all = df[prep.multilabel].to_numpy(dtype=float)
+    elif prep.event is not None:
+        y_all = df[[prep.target, prep.event]].to_numpy(dtype=float)
     else:
         y_all = df[prep.target].to_numpy(dtype=float)
     cats = set(cfg.dataset.categorical_columns(df))
@@ -211,7 +223,9 @@ def screen(prep) -> ScreenResult:
         "period": {"Y": "year", "Q": "quarter", "M": "month", "W": "week", "D": "day"}.get(period),
         "signal_kinds": {
             "numeric": (
-                "mean |2*AUC - 1| over labels"
+                "2*C-index - 1 (higher value, earlier event)"
+                if task is ProblemType.SURVIVAL
+                else "mean |2*AUC - 1| over labels"
                 if task is ProblemType.MULTILABEL
                 else "Spearman"
                 if not task.classification

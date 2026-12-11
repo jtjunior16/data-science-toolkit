@@ -32,7 +32,7 @@ def test_unknown_keys_are_rejected():
     [
         ("regression", {"target": None}, "needs dataset.target"),
         ("binary", {"target": ["a", "b"]}, "only a multilabel"),
-        ("survival", {}, "needs dataset.event"),
+        ("survival", {"event": None}, "needs dataset.event"),
         ("forecast", {"time": None}, "needs dataset.time"),
         ("ranking", {"time": None, "group": None}, "rank within"),
         ("regression", {"features": ["x1", "target"]}, "both features and roles"),

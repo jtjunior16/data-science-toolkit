@@ -123,20 +123,24 @@ def shap_values(
     seed: int = 0,
     multilabel: bool = False,
     budget: float | None = None,
-    output: int | None = None,
+    output=None,
     output_name: str | None = None,
+    units: str | None = None,
 ) -> ShapResult:
     """SHAP values for rows X (original features), aggregated to original features.
 
-    output: for a model with several outputs per row (quantile levels), the one column to
-    explain; output_name names it in the units (e.g. q50)."""
+    output: for a model with several outputs per row, what to explain: a column index
+    (quantile levels; output_name names it, e.g. q50) or a function of the prediction matrix
+    (survival risk); units overrides the units text."""
     import shap  # the `explain` extra; callers check it is installed
 
     front, est = _split_pipeline(pipe)
     shift, units_reg = 0.0, "target units"
     if output_name:
         units_reg = f"target units ({output_name} prediction)"
-    if output is not None:
+    if units:
+        units_reg = units
+    if output is not None and not callable(output):
         single = explained_model(est, output)
         if single is not None:  # explain the one model behind that level (fast, exact)
             est, shift = single
@@ -187,6 +191,8 @@ def shap_values(
         frame = pd.DataFrame(arr, columns=cols)
         if classes is None:
             pred = np.asarray(est.predict(frame), dtype=float)
+            if callable(output):
+                return output(pred)
             return pred[:, output] if output is not None else pred
         proba = np.asarray(est.predict_proba(frame), dtype=float)
         return proba[:, 1] if len(classes) == 2 and not multilabel else proba

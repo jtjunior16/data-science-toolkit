@@ -39,7 +39,7 @@ def inner_folds(prep, rows: np.ndarray) -> list[Fold]:
 
 def _loss(prep, y: np.ndarray, out: np.ndarray, groups: np.ndarray | None = None) -> float:
     """The primary metric as a loss (lower = better) for predictions from run.predict."""
-    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.levels)
+    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.grid)
     if prep.classes is not None and len(prep.classes) == 2:
         out = out[:, 1]
     value = m(y, out, groups)

@@ -81,7 +81,8 @@ def detail(project: d.Project) -> None:
     folds = d.fold_scores(m)
     chart(charts.fold_chart(folds, p, is_dark()), folds)
     _task_charts(project, det)
-    over_time = d.metric_over_time(det.oof, project.cfg.dataset.time, p, project.cfg.levels())
+    grid = d.metric_grid(project, run_id)
+    over_time = d.metric_over_time(det.oof, project.cfg.dataset.time, p, grid)
     if not over_time.empty:
         chart(
             charts.metric_time_chart(over_time, project.cfg.dataset.time, p, is_dark()), over_time
@@ -126,6 +127,15 @@ def _task_charts(project: d.Project, det: d.RunDetail) -> None:
         with right:
             res = d.residuals(oof)
             chart(charts.pred_vs_actual(res, dark), res)
+        return
+    if task is ProblemType.SURVIVAL:
+        groups = d.risk_groups(oof)
+        cal = d.survival_calibration_table(m)
+        left, right = st.columns(2)
+        with left:
+            chart(charts.risk_group_chart(groups, dark), groups)
+        with right:
+            chart(charts.survival_calibration_chart(cal, dark), cal)
         return
     if task is ProblemType.QUANTILE:
         q = m["quantile"]

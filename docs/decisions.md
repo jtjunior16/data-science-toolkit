@@ -1,6 +1,16 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: A lighter dev loop: fast demo profile, touched tests locally, full suite in CI
+Asked: Too much time goes into full-size demo runs and full local test runs; we are building a framework, not delivering results.
+Chose: Demo checks use a fast profile (100 bootstrap samples, SHAP on 20 rows with 10 background rows, small forests). Locally, only the new and touched tests run; the full suite runs in CI on every PR and must pass before merging. Formal pre-registered comparisons with verdict rules are for runs that decide something in a project; the toolkit's demo checks get a one-line expectation in the journal before running. CLAUDE.md updated.
+Why: The full-size runs found real problems (SHAP taking minutes) but the timed SHAP budget now guards against those automatically, and logic errors show up the same on small data. CI already runs everything, so a local full run only duplicated it.
+
+## 2026-12-11: Survival: curves at a fixed time grid, censoring-weighted Brier as the primary metric
+Asked: How do survival (time-to-event) tasks fit the toolkit?
+Chose: The target is a duration plus `dataset.event` (1 = seen, 0 = censored). Every model predicts S(t) at a time grid: `survival.times`, else 9 evenly spaced quantiles of the training rows' event times. Models (no new dependency): `kaplan_meier` (null), `cox` (proportional hazards, L2, Breslow baseline), `weibull` (accelerated failure time), `knn` (Kaplan-Meier of the 50 nearest rows), and `xgboost` with a Cox objective. Metrics: integrated Brier score with inverse-probability-of-censoring weights (primary; uses the probabilities, not just the order), Harrell's C-index on risk = 1 - mean predicted survival, the Brier score at the middle time, and the gap between the mean predicted curve and Kaplan-Meier. SHAP explains that risk number. Ensembles average the curves.
+Why: One output shape (curves on a shared grid) keeps metrics, ensembles, scoring and the sealed test unchanged, and a risk derived from the curve makes every model's C-index comparable. scikit-survival is not used: it pins scikit-learn versions older than ours. The boosted Cox model uses shallower, shorter defaults than regression boosting (depth 2, 150 rounds): with the regression defaults its Breslow baseline, fitted to over-spread training scores, gave curves no better than Kaplan-Meier (IBS 0.202 vs 0.207); estimating the baseline from cross-fitted scores made it worse (0.211) because each fold model's Cox score has its own arbitrary offset.
+
 ## 2026-12-11: Ordinal and multi-label results, against the pre-registered rules
 Asked: What did the step 11 comparisons show (rules in the entry below)?
 Chose: Record the verdicts. Ordinal demo, walk-forward RPS (95% interval): majority 0.165, ridge 0.0841 [0.0776, 0.0910], logistic 0.0873, random_forest 0.0956, hist_gb 0.1043; quadratic weighted kappa 0.77 for ridge and logistic. Multi-label demo, 5-fold log loss over tags: majority 0.689, logistic 0.474, random_forest 0.464 [0.443, 0.488], hist_gb 0.505 (best mean AUC, 0.862, but overconfident).

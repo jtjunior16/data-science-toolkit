@@ -319,6 +319,23 @@ class OrdinalConfig(_Strict):
     order: list[Any] | None = None
 
 
+class SurvivalConfig(_Strict):
+    """Survival tasks: the times at which every model predicts the chance of no event yet.
+    Default: n_times evenly spaced quantiles of the training rows' event times."""
+
+    times: list[float] | None = None
+    n_times: int = Field(9, ge=1, le=50)
+
+    @field_validator("times")
+    @classmethod
+    def _times(cls, v: list[float] | None) -> list[float] | None:
+        if v is None:
+            return v
+        if not v or any(t <= 0 for t in v):
+            raise ValueError("survival.times must be positive durations")
+        return sorted(set(float(t) for t in v))
+
+
 class QuantileConfig(_Strict):
     """Quantile tasks: which quantiles each model predicts. The lowest and highest levels
     bound the prediction interval (0.1 and 0.9: an 80% interval)."""
@@ -418,6 +435,7 @@ class Config(_Strict):
     ranking: RankingConfig = Field(default_factory=RankingConfig)
     quantile: QuantileConfig = Field(default_factory=QuantileConfig)
     ordinal: OrdinalConfig = Field(default_factory=OrdinalConfig)
+    survival: SurvivalConfig = Field(default_factory=SurvivalConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     explain: ExplainConfig = Field(default_factory=ExplainConfig)

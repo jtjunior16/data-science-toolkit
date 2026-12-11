@@ -99,6 +99,12 @@ def projects(tmp_path_factory):
         make_multilabel(n=300),
         ["majority", "logistic", {"model": "random_forest", "params": {"n_estimators": 200}}],
     )
+    out["survival"] = _project(
+        base / "survival",
+        demo_config("survival", "data.parquet"),
+        make_tabular("survival", n=400),
+        ["kaplan_meier", "cox", "weibull"],
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -134,6 +140,7 @@ TASKS = [
     "quantile",
     "ordinal",
     "multilabel",
+    "survival",
 ]
 
 
@@ -197,6 +204,10 @@ def _shown_columns(project: d.Project) -> set[str]:
         q = det.metrics["quantile"]
         shown |= set(d.interval_rows(det.oof, q["levels"]).columns) | {"coverage"}
         shown |= set(d.quantile_calibration_table(det.metrics).columns) | set(q["columns"])
+    elif project.task.value == "survival":
+        shown |= set(d.risk_groups(det.oof).columns)
+        shown |= set(d.survival_calibration_table(det.metrics).columns)
+        shown |= set(det.metrics["survival"]["columns"]) | {"event"}
     elif project.task.value == "multilabel":
         shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
         shown |= set(d.label_scores(det.metrics).columns)
@@ -206,9 +217,8 @@ def _shown_columns(project: d.Project) -> set[str]:
             shown |= set(d.roc_points(det.oof).columns) | {"row_id", "y_label", "pred"}
         else:
             shown |= set(d.confusion(det.oof, det.metrics["classes"]).columns)
-    shown |= set(
-        d.metric_over_time(det.oof, project.cfg.dataset.time, p, project.cfg.levels()).columns
-    )
+    grid = d.metric_grid(project, runs[1])
+    shown |= set(d.metric_over_time(det.oof, project.cfg.dataset.time, p, grid).columns)
     shown |= set(d.trials(project).columns) | set(d.checks(project).columns)
     shown |= set(d.compare_scores(project, runs[:2]).columns)
     shown |= set(d.compare_folds(project, runs[:2], p).columns)
@@ -335,3 +345,13 @@ def test_multilabel_label_scores_and_chart(projects):
     assert list(scores["label"]) == ["tag_a", "tag_b", "tag_c", "tag_d"]
     assert charts.label_chart(scores).data
     assert d.truth(det.oof).shape == (len(det.oof), 4)
+
+
+def test_survival_risk_groups_are_ordered(projects):
+    project = d.Project.load(projects["survival"])
+    board = d.leaderboard(project)
+    det = d.run_detail(project, board[board["model"] == "cox"]["run"].iloc[0])
+    groups = d.risk_groups(det.oof)
+    late = groups[groups["time"] == groups["time"].max()].set_index("group")["survival"]
+    assert late["low risk"] > late["middle"] > late["high risk"]
+    assert charts.risk_group_chart(groups).data

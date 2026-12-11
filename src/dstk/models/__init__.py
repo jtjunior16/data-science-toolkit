@@ -70,6 +70,7 @@ from dstk.models.quantile import (
     QuantileForest,
     ResidualQuantiles,
 )
+from dstk.models.survival import CoxBoost, CoxPH, KaplanMeier, KNNSurvival, WeibullAFT
 from dstk.problem import ProblemType
 
 REG = ProblemType.REGRESSION
@@ -79,6 +80,7 @@ MULTI = ProblemType.MULTICLASS
 QUANT = ProblemType.QUANTILE
 ORD = ProblemType.ORDINAL
 MULTILABEL = ProblemType.MULTILABEL
+SURV = ProblemType.SURVIVAL
 CLF = (BIN, MULTI)
 
 
@@ -105,13 +107,15 @@ class ModelDef:
     def defaults_for(self, task: ProblemType) -> dict[str, Any]:
         return dict(self.specs[task].defaults)
 
-    def build(self, task: ProblemType, params: dict, seed: int, levels=None):
+    def build(self, task: ProblemType, params: dict, seed: int, levels=None, times=None):
         if self.requires:
             require(*self.requires)
         spec = self.specs[task]
         est = spec.make({**spec.defaults, **params}, seed)
         if task is QUANT:
             est.set_params(levels=tuple(levels or DEFAULT_LEVELS))
+        if task is SURV and times is not None:
+            est.set_params(times=tuple(times))
         return est
 
 
@@ -124,6 +128,7 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     QUANT: ["marginal", "ridge", "linear_quantile", "random_forest", "hist_gb"],
     ORD: ["majority", "ridge", "logistic", "random_forest", "hist_gb"],
     MULTILABEL: ["majority", "logistic", "random_forest", "hist_gb"],
+    SURV: ["kaplan_meier", "cox", "weibull", "knn"],
 }
 NULL_MODEL = {
     REG: "mean",
@@ -133,6 +138,7 @@ NULL_MODEL = {
     QUANT: "marginal",
     ORD: "majority",
     MULTILABEL: "majority",
+    SURV: "kaplan_meier",
 }
 
 
@@ -459,13 +465,19 @@ def get_model(name: str) -> ModelDef:
 
 
 def make_estimator(
-    name: str, task: ProblemType, params: dict | None = None, seed: int = 0, levels=None
+    name: str,
+    task: ProblemType,
+    params: dict | None = None,
+    seed: int = 0,
+    levels=None,
+    times=None,
 ):
-    """The model's estimator for `task`. levels: quantile tasks' levels (default 0.1/0.5/0.9)."""
+    """The model's estimator for `task`. levels: quantile tasks' levels (default 0.1/0.5/0.9);
+    times: survival tasks' prediction times."""
     m = get_model(name)
     if task not in m.tasks:
         raise ValueError(f"model {name!r} doesn't support {task.value} tasks")
-    return m.build(task, params or {}, seed, levels)
+    return m.build(task, params or {}, seed, levels, times)
 
 
 def models_for(task: ProblemType) -> list[str]:
@@ -489,9 +501,51 @@ register(
         "ensemble",
         "Combines other models' predictions: an equal-weighted average (method: mean) or "
         "weights learned on out-of-fold predictions inside each fold (method: stack).",
-        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT, ORD, MULTILABEL)},
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT, ORD, MULTILABEL, SURV)},
     )
 )
+
+# --- survival ----------------------------------------------------------------------------------
+register(
+    ModelDef(
+        "kaplan_meier",
+        "baseline",
+        "The Kaplan-Meier survival curve of the training rows, the same for every row (the "
+        "survival null model).",
+        {SURV: Spec(_plain(KaplanMeier))},
+    )
+)
+register(
+    ModelDef(
+        "cox",
+        "linear",
+        "Cox proportional hazards: each feature multiplies the hazard by a fixed factor; L2 "
+        "penalty, Breslow baseline.",
+        {SURV: Spec(_plain(CoxPH), {"alpha": 1.0})},
+    )
+)
+register(
+    ModelDef(
+        "weibull",
+        "linear",
+        "Weibull accelerated failure time: features stretch or shrink the time to the event "
+        "by a fixed factor; a smooth parametric curve.",
+        {SURV: Spec(_plain(WeibullAFT), {"alpha": 1.0})},
+    )
+)
+MODELS["knn"].specs[SURV] = Spec(_plain(KNNSurvival), {"n_neighbors": 50})
+
+
+def _cox_boost(params, seed):
+    xgb = require("xgboost", "boost")
+    model = xgb.XGBRegressor(objective="survival:cox", random_state=seed, **params)
+    return CoxBoost(model)
+
+
+# shallower and shorter than the regression defaults: the Breslow baseline is fitted to the
+# booster's training scores, which an over-fitted booster spreads too far
+XGB_COX = {**XGB, "n_estimators": 150, "max_depth": 2, "min_child_weight": 5}
+MODELS["xgboost"].specs[SURV] = Spec(_cox_boost, XGB_COX)
 
 # Small, conservative grids for `tune: true`, centred on each model's default. Searched on
 # inner folds inside every outer fold (nested), so a tuned run's score stays honest.
@@ -501,6 +555,8 @@ GRIDS: dict[str, dict[str, list]] = {
     "elastic_net": {"alpha": [0.001, 0.01, 0.1], "l1_ratio": [0.2, 0.5, 0.8]},
     "poisson": {"alpha": [1e-4, 1e-3, 1e-2]},
     "linear_quantile": {"alpha": [0.001, 0.01, 0.1]},
+    "cox": {"alpha": [0.1, 1.0, 10.0]},
+    "weibull": {"alpha": [0.1, 1.0, 10.0]},
     "logistic": {"C": [0.1, 1.0, 10.0]},
     "random_forest": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},
     "extra_trees": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},
