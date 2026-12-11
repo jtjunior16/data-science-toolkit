@@ -154,3 +154,23 @@ def test_screen_saves_and_warns_about_lookahead(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "30 features screened" in out and "worst_perimeter" in out
     assert "mild lookahead" in out and (tmp_path / "runs" / "_screen" / "screen.json").exists()
+
+
+def test_score_and_test_commands(tmp_path, capsys):
+    import yaml
+
+    data = tmp_path / "bc.parquet"
+    main(["demo", "breast_cancer", str(data)])
+    cfg = data.with_suffix(".yaml")
+    raw = yaml.safe_load(cfg.read_text()) | {"explain": {"shap": "off"}, "run": {"bootstrap": 50}}
+    cfg.write_text(yaml.safe_dump(raw))
+    main(["run", str(cfg), "--models", "logistic"])
+    run_id = next(p.name for p in (tmp_path / "runs").iterdir() if p.name.endswith("logistic"))
+    out = tmp_path / "preds.csv"
+    assert main(["score", str(cfg), run_id, "--out", str(out)]) == 0 and out.exists()
+    capsys.readouterr()
+    assert main(["test", str(cfg), run_id]) == 1  # needs --yes
+    assert "can be done once" in capsys.readouterr().out
+    assert main(["test", str(cfg), run_id, "--yes"]) == 0
+    assert "now opened for good" in capsys.readouterr().out
+    assert main(["test", str(cfg), run_id, "--yes"]) == 1

@@ -25,6 +25,7 @@ from sklearn.pipeline import Pipeline
 
 from dstk._optional import require
 from dstk._version import __version__
+from dstk.combine import detail, fit_ensemble, member_entries, tune
 from dstk.config import ClassificationConfig, Config, ModelEntry, PreprocessConfig
 from dstk.explain import permutation_drop, shap_importance, shap_values, summarise_permutation
 from dstk.features import build_features, model_feature_columns
@@ -39,7 +40,7 @@ from dstk.metrics import (
     score,
     skill_vs_null,
 )
-from dstk.models import NULL_MODEL, default_models, get_model, make_estimator
+from dstk.models import NULL_MODEL, default_models, get_model, grid_for, make_estimator
 from dstk.models.imbalance import ImbalancedClassifier
 from dstk.models.selection import TopKSelector
 from dstk.preprocess import build_preprocessor
@@ -182,8 +183,17 @@ def _y(prep: Prepared, rows: np.ndarray) -> np.ndarray:
 def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipeline:
     """Fit the model's pipeline on these rows (weights, resampling and calibration happen
     inside the model step, on these rows only)."""
+    if entry.model == "ensemble":
+        return fit_ensemble(prep, entry, rows)
+    tuned = None
+    if entry.tune:
+        tuned, _ = tune(prep, entry, rows)
+        entry = entry.model_copy(update={"params": {**entry.params, **tuned}, "tune": False})
     pipe = make_pipeline(prep, entry)
-    return pipe.fit(prep.df.iloc[rows][prep.features], _y(prep, rows))
+    pipe.fit(prep.df.iloc[rows][prep.features], _y(prep, rows))
+    if tuned is not None:
+        pipe.dstk_tuned_ = tuned  # what the inner search chose, for the run's metadata
+    return pipe
 
 
 def pred_columns(prep: Prepared) -> list[str]:
@@ -226,12 +236,14 @@ def cross_validate(
     d = prep.cfg.dataset
     ex = prep.cfg.explain
     rng = np.random.default_rng(prep.cfg.seed)
-    parts, perm = [], []
+    parts, perm, chosen = [], [], []
     for fold in prep.folds:
         tr, va = _has_target(prep, fold.train), _has_target(prep, fold.valid)
         if len(tr) == 0 or len(va) == 0:
             continue
         model = fit_pipeline(prep, entry, tr)
+        if (info := detail(model)) is not None:
+            chosen.append({"fold": fold.name, **info})
         X_va = prep.df.iloc[va]
         out = predict(prep, model, X_va)
         part = pd.DataFrame({"row_id": X_va[d.row_id].to_numpy(), "fold": fold.name})
@@ -257,6 +269,7 @@ def cross_validate(
             drops = permutation_drop(loss, X_va[prep.features], prep.features, ex.repeats, rng)
             perm += [{"fold": fold.name, "feature": f, "importance": v} for f, v in drops.items()]
     oof = pd.concat(parts, ignore_index=True)
+    oof.attrs["chosen"] = chosen  # tuned params or ensemble weights per fold
     return oof, (pd.DataFrame(perm) if importance else None)
 
 
@@ -388,7 +401,7 @@ def run_one(
     explaining = not check_of
     oof, perm = cross_validate(prep, entry, importance=explaining and cfg.explain.permutation)
     metrics = evaluate(prep, oof)
-    use_shap = explaining and shap_enabled(cfg)
+    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble"
     bundle = None
     if not check_of and (cfg.run.save_model or use_shap):
         bundle = fit_final(prep, entry)
@@ -423,6 +436,10 @@ def run_one(
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "seconds": round(time.perf_counter() - t0, 2),
         "trials_at_run": trials,
+        "chosen_by_fold": oof.attrs.get("chosen") or None,
+        "chosen_final": detail(bundle["pipeline"]) if bundle else None,
+        "members": entry.members,
+        "ensemble_method": entry.method if entry.model == "ensemble" else None,
     }
     folds = describe_folds(prep.df, cfg, prep.folds).to_dict(orient="records")
     meta["explain"] = explanations.get("meta")
@@ -455,6 +472,10 @@ def select_models(cfg: Config, names: list[str] | None = None) -> list[ModelEntr
         m = get_model(e.model)
         if cfg.task not in m.tasks:
             raise ValueError(f"model {e.model!r} doesn't support {cfg.task.value} tasks")
+        if e.model == "ensemble":
+            member_entries(cfg, e)
+        if e.tune:
+            grid_for(e.model, e.tune)
     return entries
 
 

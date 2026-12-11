@@ -40,7 +40,8 @@ def _fast_params(name: str, task=REG) -> dict:
     return {k: v for k, v in FAST.items() if k in m.defaults_for(task)}
 
 
-@pytest.mark.parametrize("name", models_for(REG))
+# ensembles are built from members by the run engine; tests/test_combine.py covers them
+@pytest.mark.parametrize("name", [m for m in models_for(REG) if m != "ensemble"])
 def test_every_regression_model_fits_and_predicts(diabetes, name):
     req = get_model(name).requires
     if req and importlib.util.find_spec(req[0]) is None:
@@ -94,7 +95,12 @@ def test_estimators_are_seeded():
     assert make_estimator("ridge", REG, {"alpha": 5.0}).regressor.alpha == 5.0
 
 
-CLASSIFIERS = [(t, n) for t in (ProblemType.BINARY, ProblemType.MULTICLASS) for n in models_for(t)]
+CLASSIFIERS = [
+    (t, n)
+    for t in (ProblemType.BINARY, ProblemType.MULTICLASS)
+    for n in models_for(t)
+    if n != "ensemble"
+]
 
 
 @pytest.fixture(scope="module")

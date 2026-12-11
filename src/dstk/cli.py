@@ -6,6 +6,8 @@
   dstk screen config.yaml         screen features: signal by fold and period, overlap, VIF
   dstk run config.yaml            cross-validate the configured models and save each run
   dstk runs config.yaml           the leaderboard of saved runs, with the luck hurdle
+  dstk score config.yaml RUN      score new data with a saved run
+  dstk test config.yaml RUN --yes score the sealed test set with a saved run (once, ever)
   dstk dashboard config.yaml      open the local dashboard (needs the `dashboard` extra)
   dstk demo regression out.parquet  write a demo dataset (and a config next to it)
 
@@ -167,6 +169,80 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_score(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    from dstk.loaders import load_csv, load_parquet
+    from dstk.scoring import score_new
+    from dstk.store import RunStore
+
+    cfg = load_config(args.config)
+    if args.data:
+        path = Path(args.data)
+        df = load_csv(path) if path.suffix.lower() == ".csv" else load_parquet(path)
+        t = cfg.dataset.time
+        if t and t in df.columns:
+            df[t] = pd.to_datetime(df[t])
+    else:
+        df = load_data(cfg)
+    res = score_new(cfg, args.run, df, since=args.since)
+    out = (
+        Path(args.out)
+        if args.out
+        else (
+            RunStore.for_config(cfg).path(args.run)
+            / f"scores-{pd.Timestamp.now():%Y%m%d-%H%M%S}.parquet"
+        )
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() == ".csv":
+        res.predictions.to_csv(out, index=False)
+    else:
+        res.predictions.to_parquet(out, index=False)
+    print(f"scored {len(res.predictions):,} rows with {args.run}; wrote {out}")
+    if res.checks is not None:
+        flagged = [f for f in res.checks.warnings if f.check in ("drift", "unknown_categories")]
+        for f in flagged:
+            print(f"  WARNING {f.check} [{f.column}]: {f.message}")
+        if not flagged:
+            print("  no drift or unknown categories against the training rows")
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    from dstk.scoring import score_test
+    from dstk.sealed import SealedGuard
+
+    cfg = load_config(args.config)
+    guard = SealedGuard.for_config(cfg)
+    if guard.used:
+        info = guard.info() or {}
+        print(
+            f"error: the sealed test set was already opened ({info.get('opened_at')}). "
+            "It is scored once; see the Integrity page.",
+            file=sys.stderr,
+        )
+        return 1
+    if not args.yes:
+        print(
+            f"This scores the sealed test set with {args.run}. It can be done once: after "
+            "this, the test set is no longer an unbiased check of any later model. "
+            "Rerun with --yes to go ahead."
+        )
+        return 1
+    r = score_test(cfg, args.run, note=args.note or "")
+    p = r["primary"]
+    s = r["scores"][p]
+    print(f"sealed test, {r['model']} ({r['run']}): {r['n_test']:,} test rows")
+    print(
+        f"  {p}: {_fmt(s['value'])} [{_fmt(s['low'])}, {_fmt(s['high'])}]   "
+        f"cross-validated: {_fmt(r['cv_value'])}"
+    )
+    print(f"  null model {_fmt(r['skill']['null_value'])}, skill z {_fmt(r['skill']['z'])}")
+    print("  recorded; the test set is now opened for good")
+    return 0
+
+
 def cmd_dashboard(args: argparse.Namespace) -> int:
     import subprocess
 
@@ -291,6 +367,25 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--top", type=int, default=20)
     b.add_argument("--checks", action="store_true", help="include reproduction checks")
     b.set_defaults(func=cmd_runs)
+
+    so = sub.add_parser("score", help="score new data with a saved run")
+    so.add_argument("config", help="path to the project's YAML config")
+    so.add_argument("run", help="the saved run to use (see dstk runs)")
+    so.add_argument("--data", help=".parquet or .csv to score (default: the config's data)")
+    so.add_argument(
+        "--since",
+        help="keep predictions from this time on (history before it is "
+        "used only to build features)",
+    )
+    so.add_argument("--out", help="output .parquet or .csv (default: inside the run folder)")
+    so.set_defaults(func=cmd_score)
+
+    te = sub.add_parser("test", help="score the sealed test set with a saved run (once)")
+    te.add_argument("config", help="path to the project's YAML config")
+    te.add_argument("run", help="the saved run to test (see dstk runs)")
+    te.add_argument("--yes", action="store_true", help="confirm: this can be done only once")
+    te.add_argument("--note", help="why this run was chosen (saved with the result)")
+    te.set_defaults(func=cmd_test)
 
     db = sub.add_parser("dashboard", help="open the local dashboard")
     db.add_argument("config", help="path to the project's YAML config")

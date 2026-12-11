@@ -314,10 +314,26 @@ class ModelEntry(_Strict):
     classification: dict[str, Any] | None = None
     select: int | None = Field(None, ge=1)  # keep the k features most associated with the
     # target, chosen on each fold's training rows (after preprocessing)
+    tune: bool | dict[str, list[Any]] = False  # true: the model's built-in grid; or your own
+    members: list[str] | None = None  # model: ensemble only: labels of other model entries
+    method: Literal["mean", "stack"] = "mean"  # ensemble: equal weights, or stacked weights
 
     @property
     def label(self) -> str:
         return self.name or self.model
+
+    @model_validator(mode="after")
+    def _ensemble(self) -> "ModelEntry":
+        if self.model == "ensemble":
+            if not self.members or len(self.members) < 2:
+                raise ValueError("an ensemble needs `members`: two or more model names")
+            if self.tune or self.select or self.preprocess:
+                raise ValueError("tune, select and preprocess go on the members, not the ensemble")
+        elif self.members:
+            raise ValueError("`members` is only for model: ensemble")
+        if isinstance(self.tune, dict) and not self.tune:
+            raise ValueError("tune: {} is empty; use true for the built-in grid")
+        return self
 
 
 class RunConfig(_Strict):
@@ -337,6 +353,13 @@ class ExplainConfig(_Strict):
     # SHAP is the slow part of a run. auto: run it if the `explain` extra is installed, skip it
     # if not; on: always run it (stop with an install hint if missing); off: never run it.
     shap: Literal["auto", "on", "off"] = "auto"
+
+    @field_validator("shap", mode="before")
+    @classmethod
+    def _yaml_booleans(cls, v: Any) -> Any:
+        """YAML reads a bare on / off as true / false."""
+        return {True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else v
+
     shap_rows: int = Field(100, ge=10)  # training rows explained
     background_rows: int = Field(50, ge=10)  # rows SHAP averages over
 

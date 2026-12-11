@@ -64,3 +64,10 @@ def test_feature_and_categorical_inference(reg_df):
     spec = make_cfg(dataset={"features": ["x1", "x4"], "categorical": ["x4"]}).dataset
     assert spec.feature_columns(reg_df) == ["x1", "x4"]
     assert spec.categorical_columns(reg_df) == ["x4"]
+
+
+def test_yaml_on_off_for_shap(tmp_path):
+    """YAML reads a bare off as false; the config still means "off"."""
+    raw = make_cfg().model_dump(exclude={"base_dir", "explain"}, mode="json")
+    (tmp_path / "c.yaml").write_text(yaml.safe_dump(raw) + "explain:\n  shap: off\n")
+    assert load_config(tmp_path / "c.yaml").explain.shap == "off"

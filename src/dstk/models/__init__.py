@@ -357,3 +357,47 @@ def default_models(task: ProblemType) -> list[str]:
     if task not in DEFAULTS:
         raise NotImplementedError(f"no models for {task.value} yet (see docs/roadmap.md)")
     return list(DEFAULTS[task])
+
+
+# --- ensembles and tuning grids ------------------------------------------------------------------
+def _not_direct(params, seed):
+    raise TypeError("ensembles are built by the run engine from their members")
+
+
+register(
+    ModelDef(
+        "ensemble",
+        "ensemble",
+        "Combines other models' predictions: an equal-weighted average (method: mean) or "
+        "weights learned on out-of-fold predictions inside each fold (method: stack).",
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI)},
+    )
+)
+
+# Small, conservative grids for `tune: true`, centred on each model's default. Searched on
+# inner folds inside every outer fold (nested), so a tuned run's score stays honest.
+GRIDS: dict[str, dict[str, list]] = {
+    "ridge": {"alpha": [0.1, 1.0, 10.0]},
+    "lasso": {"alpha": [0.001, 0.01, 0.1]},
+    "elastic_net": {"alpha": [0.001, 0.01, 0.1], "l1_ratio": [0.2, 0.5, 0.8]},
+    "poisson": {"alpha": [1e-4, 1e-3, 1e-2]},
+    "logistic": {"C": [0.1, 1.0, 10.0]},
+    "random_forest": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},
+    "extra_trees": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},
+    "hist_gb": {"learning_rate": [0.03, 0.1], "max_leaf_nodes": [7, 15, 31]},
+    "lightgbm": {"learning_rate": [0.03, 0.1], "num_leaves": [7, 15, 31]},
+    "xgboost": {"learning_rate": [0.03, 0.1], "max_depth": [2, 4, 6]},
+    "catboost": {"learning_rate": [0.03, 0.1], "depth": [2, 4, 6]},
+    "knn": {"n_neighbors": [5, 15, 50]},
+    "svm": {"C": [0.3, 1.0, 3.0]},
+    "mlp": {"alpha": [1e-4, 1e-3, 1e-2]},
+}
+
+
+def grid_for(name: str, tune) -> dict[str, list]:
+    """The search grid for a model entry's `tune` setting."""
+    if isinstance(tune, dict):
+        return tune
+    if name not in GRIDS:
+        raise ValueError(f"model {name!r} has no built-in grid; give tune: {{param: [values]}}")
+    return GRIDS[name]
