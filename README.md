@@ -4,7 +4,9 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for every planned problem type: regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction intervals), survival, forecasting, clustering, PCA and anomaly detection (steps 1-14 of 15). The project template CLI is next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** all 15 roadmap steps done. Problem types: regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction intervals), survival, forecasting, clustering, PCA and anomaly detection. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+
+![Leaderboard: every run's score with a 95% interval against the null model](docs/images/leaderboard.png)
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +23,19 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-14)
+## Start a project
+```bash
+uvx --from "git+https://github.com/jtjunior16/data-science-toolkit" dstk new churn --task binary
+# or, with a small dataset so it runs at once:
+uvx --from "git+https://github.com/jtjunior16/data-science-toolkit" dstk new demo --task survival --demo
+cd demo && uv sync && uv run dstk run config.yaml && uv run dstk dashboard config.yaml
+```
+`new` writes a commented `config.yaml`, `features.py` (your own feature functions: the domain
+plug-in hook), `docs/decisions.md` (pre-register comparisons here), a README with the
+workflow, a `.gitignore` and a `pyproject.toml` that installs the toolkit. Edit the dataset
+roles in `config.yaml` to point at your data.
+
+## Quickstart
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -170,7 +184,14 @@ Pages adapt to the problem type:
 - **Glossary**: every term. The same definitions appear when you hover a column header or tile.
 
 Every chart has hover values and a table of its numbers. Colours follow fixed roles from a
-colour-blind-safe palette, with separate light and dark versions.
+colour-blind-safe palette, with separate light and dark versions. Some of the dashboard's
+charts, from the demos (regenerate with `uv run --with "kaleido>=1" python
+scripts/make_readme_images.py`):
+
+| | |
+|---|---|
+| ![Actual against out-of-fold prediction](docs/images/pred_vs_actual.png) | ![Prediction intervals with outcomes inside and outside](docs/images/intervals.png) |
+| ![Observed survival by predicted risk group](docs/images/survival_risk_groups.png) | ![Forecasts against actual values](docs/images/forecast.png) |
 
 ### Explainability and feature screening (step 7)
 ```bash

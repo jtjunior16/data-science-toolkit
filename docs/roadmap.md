@@ -2,7 +2,7 @@
 
 One PR per step. Each step is verified end to end on a small public demo dataset
 (one per problem type, small enough for CI) before the next starts. The toolkit
-is usable for real projects after step 8.
+is usable for real projects after step 8. All 15 steps are done (PRs #1-#15).
 
 | # | Step | Demo verified on |
 |---|---|---|
