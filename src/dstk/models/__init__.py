@@ -6,10 +6,14 @@
       - {model: random_forest, name: rf_deep, params: {min_samples_leaf: 2}}
       - {model: lightgbm, preprocess: {numeric: {impute: none}}}   # keep NaN for the model
 
-Every model runs as Pipeline([preprocess, model]), so the preprocessing is refitted on
-each fold's training rows. Defaults are fixed and conservative (small trees, strong
-regularisation): on small data they beat noisy tuning. Linear, SVM and MLP regressors
-standardise the target internally, so one regularisation strength suits any target scale.
+One name serves every task it supports: `random_forest` is a regressor for regression and
+a classifier for binary and multiclass tasks. Every model runs as
+Pipeline([preprocess, model]), so preprocessing is refitted on each fold's training rows.
+
+Defaults are fixed and conservative (small trees, strong regularisation): on small data
+they beat noisy tuning. Linear, SVM and MLP regressors standardise the target internally,
+so one regularisation strength suits any target scale. Classifiers are trained on class
+codes 0..K-1 (the run engine encodes labels) and report probabilities.
 Models from optional libraries (LightGBM, XGBoost, CatBoost) need the `boost` extra.
 """
 
@@ -17,49 +21,83 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import sklearn
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import TransformedTargetRegressor
-from sklearn.dummy import DummyRegressor
+from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.ensemble import (
+    ExtraTreesClassifier,
     ExtraTreesRegressor,
+    HistGradientBoostingClassifier,
     HistGradientBoostingRegressor,
+    RandomForestClassifier,
     RandomForestRegressor,
 )
-from sklearn.linear_model import ElasticNet, Lasso, LinearRegression, PoissonRegressor, Ridge
-from sklearn.neighbors import KNeighborsRegressor
-from sklearn.neural_network import MLPRegressor
+from sklearn.linear_model import (
+    ElasticNet,
+    Lasso,
+    LinearRegression,
+    LogisticRegression,
+    PoissonRegressor,
+    Ridge,
+)
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVR
+from sklearn.svm import SVC, SVR
 
 from dstk._optional import require
-from dstk.models.baselines import CompositeRegressor, SingleFeatureRegressor
+from dstk.models.baselines import (
+    CompositeClassifier,
+    CompositeRegressor,
+    SingleFeatureClassifier,
+    SingleFeatureRegressor,
+)
 from dstk.problem import ProblemType
 
-Builder = Callable[[ProblemType, dict[str, Any], int], Any]
+REG = ProblemType.REGRESSION
+BIN = ProblemType.BINARY
+MULTI = ProblemType.MULTICLASS
+CLF = (BIN, MULTI)
+
+
+@dataclass(frozen=True)
+class Spec:
+    """How to build the model for one task."""
+
+    make: Callable[[dict[str, Any], int], Any]
+    defaults: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class ModelDef:
     name: str
     family: str  # baseline, linear, trees, boosting, neighbors, svm, neural net
-    tasks: frozenset[ProblemType]
-    build: Builder
     description: str
+    specs: dict[ProblemType, Spec]
     requires: tuple[str, str] | None = None  # (module, extra)
-    defaults: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def tasks(self) -> frozenset[ProblemType]:
+        return frozenset(self.specs)
+
+    def defaults_for(self, task: ProblemType) -> dict[str, Any]:
+        return dict(self.specs[task].defaults)
+
+    def build(self, task: ProblemType, params: dict, seed: int):
+        if self.requires:
+            require(*self.requires)
+        spec = self.specs[task]
+        return spec.make({**spec.defaults, **params}, seed)
 
 
-REG = frozenset({ProblemType.REGRESSION})
 MODELS: dict[str, ModelDef] = {}
 DEFAULTS: dict[ProblemType, list[str]] = {
-    ProblemType.REGRESSION: [
-        "mean",
-        "single_feature",
-        "composite",
-        "ridge",
-        "random_forest",
-        "hist_gb",
-    ],
+    REG: ["mean", "single_feature", "composite", "ridge", "random_forest", "hist_gb"],
+    BIN: ["majority", "single_feature", "composite", "logistic", "random_forest", "hist_gb"],
+    MULTI: ["majority", "single_feature", "logistic", "random_forest", "hist_gb"],
 }
+NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority"}
 
 
 def register(model: ModelDef) -> ModelDef:
@@ -69,180 +107,235 @@ def register(model: ModelDef) -> ModelDef:
     return model
 
 
-def _scaled_y(est) -> TransformedTargetRegressor:
-    return TransformedTargetRegressor(regressor=est, transformer=StandardScaler())
+def _plain(cls, seeded=False, scaled_y=False, seed_arg="random_state"):
+    """A builder: cls(**params), optionally seeded and with a standardised target."""
 
-
-def _simple(name, family, cls, description, defaults=None, scaled_y=False, seeded=False):
-    defaults = defaults or {}
-
-    def build(task, params, seed):
-        kw = {**defaults, **params}
+    def make(params, seed):
+        kw = dict(params)
         if seeded:
-            kw.setdefault("random_state", seed)
+            kw.setdefault(seed_arg, seed)
         est = cls(**kw)
-        return _scaled_y(est) if scaled_y else est
+        return (
+            TransformedTargetRegressor(regressor=est, transformer=StandardScaler())
+            if (scaled_y)
+            else est
+        )
 
-    register(ModelDef(name, family, REG, build, description, defaults=defaults))
+    return make
 
 
-_simple(
+def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=None):
+    """Register a model. reg / clf: (builder, defaults) for regression / classification."""
+    specs = {}
+    if reg:
+        specs[REG] = Spec(*reg)
+    if clf:
+        for t in clf_tasks:
+            specs[t] = Spec(*clf)
+    return register(ModelDef(name, family, description, specs, requires))
+
+
+TREE = {"n_estimators": 300, "min_samples_leaf": 5, "max_features": 0.5, "n_jobs": -1}
+HGB = {
+    "max_iter": 300,
+    "learning_rate": 0.05,
+    "max_leaf_nodes": 15,
+    "min_samples_leaf": 20,
+    "l2_regularization": 1.0,
+}
+
+_SKLEARN = tuple(int(x) for x in sklearn.__version__.split(".")[:2])
+
+
+def _logistic(params, seed):
+    """Penalty given as C (inverse strength); scikit-learn 1.10+ takes alpha = 1 / C."""
+    kw = dict(params)
+    if _SKLEARN >= (1, 10) and "C" in kw:
+        kw["alpha"] = 1 / kw.pop("C")
+    return LogisticRegression(**kw)
+
+
+def _svc(params, seed):
+    """SVC scores turned into probabilities by Platt scaling, cross-fitted on the training
+    rows (scikit-learn's replacement for the deprecated SVC(probability=True))."""
+    svc = SVC(random_state=seed, **params)
+    return CalibratedClassifierCV(svc, method="sigmoid", cv=5, ensemble=False)
+
+
+# --- baselines ---------------------------------------------------------------------------
+add(
     "mean",
     "baseline",
-    DummyRegressor,
-    "Predicts the training mean (the null model).",
-    {"strategy": "mean"},
+    "Predicts the training mean (the regression null model).",
+    reg=(_plain(DummyRegressor), {"strategy": "mean"}),
 )
-_simple(
+add(
+    "majority",
+    "baseline",
+    "Predicts the most common training class, with the training class shares as "
+    "probabilities (the classification null model).",
+    clf=(_plain(DummyClassifier), {"strategy": "prior"}),
+)
+add(
     "single_feature",
     "baseline",
-    SingleFeatureRegressor,
-    "A straight line on the single feature most correlated with the target in training.",
+    "A straight line (regression) or logistic curve (classification) on the one feature "
+    "most associated with the target in training.",
+    reg=(_plain(SingleFeatureRegressor), {}),
+    clf=(_plain(SingleFeatureClassifier), {}),
 )
-_simple(
+add(
     "composite",
     "baseline",
-    CompositeRegressor,
-    "Equal-weighted average of all standardised features, each signed by its correlation.",
+    "Equal-weighted average of all standardised features, each signed by its training "
+    "correlation with the target, mapped onto the target with one line or logistic curve.",
+    reg=(_plain(CompositeRegressor), {}),
+    clf=(_plain(CompositeClassifier), {}),
+    clf_tasks=(BIN,),
 )
-_simple("ols", "linear", LinearRegression, "Ordinary least squares.")
-_simple(
+
+# --- linear and GLM ------------------------------------------------------------------------
+add("ols", "linear", "Ordinary least squares.", reg=(_plain(LinearRegression), {}))
+add(
     "ridge",
     "linear",
-    Ridge,
     "Least squares with an L2 penalty (shrinks coefficients).",
-    {"alpha": 1.0},
-    scaled_y=True,
+    reg=(_plain(Ridge, scaled_y=True), {"alpha": 1.0}),
 )
-_simple(
+add(
     "lasso",
     "linear",
-    Lasso,
-    "Least squares with an L1 penalty (sets some to zero).",
-    {"alpha": 0.01, "max_iter": 10_000},
-    scaled_y=True,
+    "Least squares with an L1 penalty (sets some coefficients to zero).",
+    reg=(_plain(Lasso, scaled_y=True), {"alpha": 0.01, "max_iter": 10_000}),
 )
-_simple(
+add(
     "elastic_net",
     "linear",
-    ElasticNet,
     "Least squares with L1 and L2 penalties.",
-    {"alpha": 0.01, "l1_ratio": 0.5, "max_iter": 10_000},
-    scaled_y=True,
+    reg=(_plain(ElasticNet, scaled_y=True), {"alpha": 0.01, "l1_ratio": 0.5, "max_iter": 10_000}),
 )
-_simple(
+add(
     "poisson",
     "linear",
-    PoissonRegressor,
     "Poisson GLM (log link) for counts and other non-negative targets.",
-    {"alpha": 1e-3, "max_iter": 1000},
+    reg=(_plain(PoissonRegressor), {"alpha": 1e-3, "max_iter": 1000}),
 )
-_simple(
+add(
+    "logistic",
+    "linear",
+    "Logistic regression with an L2 penalty: a linear model of the log-odds.",
+    clf=(_logistic, {"C": 1.0, "max_iter": 2000}),
+)
+
+# --- trees ---------------------------------------------------------------------------------
+add(
     "random_forest",
     "trees",
-    RandomForestRegressor,
     "Average of many deep decision trees.",
-    {"n_estimators": 300, "min_samples_leaf": 5, "max_features": 0.5, "n_jobs": -1},
-    seeded=True,
+    reg=(_plain(RandomForestRegressor, seeded=True), TREE),
+    clf=(_plain(RandomForestClassifier, seeded=True), TREE),
 )
-_simple(
+add(
     "extra_trees",
     "trees",
-    ExtraTreesRegressor,
     "Random forest with random split points.",
-    {"n_estimators": 300, "min_samples_leaf": 5, "max_features": 0.5, "n_jobs": -1},
-    seeded=True,
+    reg=(_plain(ExtraTreesRegressor, seeded=True), TREE),
+    clf=(_plain(ExtraTreesClassifier, seeded=True), TREE),
 )
-_simple(
+add(
     "hist_gb",
     "boosting",
-    HistGradientBoostingRegressor,
     "scikit-learn's gradient boosting: small trees added one by one, each fixing the last.",
-    {
-        "max_iter": 300,
-        "learning_rate": 0.05,
-        "max_leaf_nodes": 15,
-        "min_samples_leaf": 20,
-        "l2_regularization": 1.0,
-    },
-    seeded=True,
+    reg=(_plain(HistGradientBoostingRegressor, seeded=True), HGB),
+    clf=(_plain(HistGradientBoostingClassifier, seeded=True), HGB),
 )
-_simple(
+
+# --- neighbours, SVM, MLP --------------------------------------------------------------------
+KNN = {"n_neighbors": 15, "weights": "distance"}
+add(
     "knn",
     "neighbors",
-    KNeighborsRegressor,
-    "Average target of the k most similar training rows.",
-    {"n_neighbors": 15, "weights": "distance"},
+    "Average target (or class shares) of the k most similar training rows.",
+    reg=(_plain(KNeighborsRegressor), KNN),
+    clf=(_plain(KNeighborsClassifier), KNN),
 )
-_simple(
-    "svm", "svm", SVR, "Support vector regression with an RBF kernel.", {"C": 1.0}, scaled_y=True
+add(
+    "svm",
+    "svm",
+    "Support vector machine with an RBF kernel.",
+    reg=(_plain(SVR, scaled_y=True), {"C": 1.0}),
+    clf=(_svc, {"C": 1.0}),
 )
-_simple(
+MLP = {"hidden_layer_sizes": (64, 32), "alpha": 1e-3, "early_stopping": True, "max_iter": 500}
+add(
     "mlp",
     "neural net",
-    MLPRegressor,
     "A small feed-forward neural network (scikit-learn), stopped early on held-out rows.",
-    {"hidden_layer_sizes": (64, 32), "alpha": 1e-3, "early_stopping": True, "max_iter": 500},
-    scaled_y=True,
-    seeded=True,
+    reg=(_plain(MLPRegressor, seeded=True, scaled_y=True), MLP),
+    clf=(_plain(MLPClassifier, seeded=True), MLP),
 )
 
 
-def _boost(name, module, extra, make, description, defaults):
-    def build(task, params, seed):
-        lib = require(module, extra)
-        return make(lib, {**defaults, **params}, seed)
+# --- optional boosting libraries ---------------------------------------------------------------
+def _lib(module: str, cls_name: str, seed_arg: str = "random_state"):
+    def make(params, seed):
+        cls = getattr(require(module, "boost"), cls_name)
+        return cls(**{seed_arg: seed, **params})
 
-    register(ModelDef(name, "boosting", REG, build, description, (module, extra), defaults))
+    return make
 
 
-_boost(
+LGBM = {
+    "n_estimators": 300,
+    "learning_rate": 0.05,
+    "num_leaves": 15,
+    "min_child_samples": 20,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "colsample_bytree": 0.8,
+    "verbose": -1,
+}
+XGB = {
+    "n_estimators": 300,
+    "learning_rate": 0.05,
+    "max_depth": 4,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+}
+CAT = {
+    "iterations": 300,
+    "learning_rate": 0.05,
+    "depth": 4,
+    "verbose": 0,
+    "allow_writing_files": False,
+}
+add(
     "lightgbm",
-    "lightgbm",
-    "boost",
-    lambda lib, kw, seed: lib.LGBMRegressor(random_state=seed, **kw),
+    "boosting",
     "LightGBM gradient boosting.",
-    {
-        "n_estimators": 300,
-        "learning_rate": 0.05,
-        "num_leaves": 15,
-        "min_child_samples": 20,
-        "subsample": 0.8,
-        "subsample_freq": 1,
-        "colsample_bytree": 0.8,
-        "verbose": -1,
-    },
+    reg=(_lib("lightgbm", "LGBMRegressor"), LGBM),
+    clf=(_lib("lightgbm", "LGBMClassifier"), LGBM),
+    requires=("lightgbm", "boost"),
 )
-_boost(
+add(
     "xgboost",
-    "xgboost",
-    "boost",
-    lambda lib, kw, seed: lib.XGBRegressor(random_state=seed, **kw),
+    "boosting",
     "XGBoost gradient boosting.",
-    {
-        "n_estimators": 300,
-        "learning_rate": 0.05,
-        "max_depth": 4,
-        "subsample": 0.8,
-        "colsample_bytree": 0.8,
-    },
+    reg=(_lib("xgboost", "XGBRegressor"), XGB),
+    clf=(_lib("xgboost", "XGBClassifier"), XGB),
+    requires=("xgboost", "boost"),
 )
-_boost(
+add(
     "catboost",
-    "catboost",
-    "boost",
-    lambda lib, kw, seed: lib.CatBoostRegressor(random_seed=seed, **kw),
+    "boosting",
     "CatBoost gradient boosting.",
-    {
-        "iterations": 300,
-        "learning_rate": 0.05,
-        "depth": 4,
-        "verbose": 0,
-        "allow_writing_files": False,
-    },
+    reg=(_lib("catboost", "CatBoostRegressor", "random_seed"), CAT),
+    clf=(_lib("catboost", "CatBoostClassifier", "random_seed"), CAT),
+    requires=("catboost", "boost"),
 )
 
 
+# --- lookup ------------------------------------------------------------------------------------
 def get_model(name: str) -> ModelDef:
     if name not in MODELS:
         raise KeyError(f"unknown model {name!r}; available: {', '.join(sorted(MODELS))}")
@@ -264,6 +357,3 @@ def default_models(task: ProblemType) -> list[str]:
     if task not in DEFAULTS:
         raise NotImplementedError(f"no models for {task.value} yet (see docs/roadmap.md)")
     return list(DEFAULTS[task])
-
-
-NULL_MODEL = {ProblemType.REGRESSION: "mean"}

@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Classification is scored on probabilities; log loss is the primary metric
+Asked: Which metric ranks classifiers and measures skill against the null model?
+Chose: Log loss for binary and multiclass, with the training class shares (`majority`) as the null model. ROC AUC, PR AUC, Brier, F1 at 0.5, accuracy, macro F1 and calibration error are reported alongside. `run.metric` can change the primary metric.
+Why: Log loss is a proper scoring rule: it rewards probabilities that are both sharp and honest, which is what downstream decisions (thresholds, expected values) need. AUC ignores calibration, and F1 depends on a threshold.
+
+## 2026-12-11: Class weights and resampling shape the model; calibration is learned on the original rows
+Asked: How do imbalance handling and calibration work together?
+Chose: One wrapper (`ImbalancedClassifier`) applies class weights or random over/under-sampling to the model's training rows. Calibration (sigmoid or isotonic) is cross-fitted on the original, unweighted rows of the same fold. Calibrated probabilities are bounded to [0.5/n, 1 - 0.5/n].
+Why: With scikit-learn's CalibratedClassifierCV, class weights also reached the calibrator, so "balanced + calibrated" logistic regression still had calibration error 0.38 on a 5%-positive dataset. With the wrapper it is 0.005 and log loss matches the unweighted model. Isotonic outputs of exactly 0 or 1 made log loss explode on rare mistakes; the bound fixes that (random forest + isotonic: log loss 0.187 to 0.134).
+
+## 2026-12-11: Leakage threshold 0.98; multiclass leakage uses the class's share of feature variance
+Asked: When does a strong feature count as a leakage red flag?
+Chose: Default `leakage_threshold` 0.98 (was 0.95). For a numeric feature and a multiclass target the measure is eta squared: the share of the feature's variance explained by the class.
+Why: Legitimate features in the bundled demos crossed 0.95 (breast cancer `worst_perimeter` 0.951; three wine features 0.96-0.97 under one-vs-rest AUC). One feature can easily separate one class from the rest, but a copy of the target separates every class: eta squared is 1.0 for the planted leak against at most 0.73 for wine's best real feature.
+
 ## 2026-12-11: Luck hurdle: skill against the null model, deflated by the number of trials
 Asked: How does a domain-free toolkit report "how good a result must be to beat luck"?
 Chose: Every run is also scored against the task's null model (training mean for regression) on the same out-of-fold rows. A paired bootstrap of the improvement in the primary metric, resampling whole dates when there is a time column (else groups), gives a skill z. After N scored trials (every `dstk run` result, including baselines; reproduction checks excluded), a run beats luck when z > E[max of N standard normals] + 1.645, i.e. P(true skill above the luck maximum) >= 0.95. The leaderboard also shows the hurdle in metric units.

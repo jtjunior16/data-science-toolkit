@@ -2,6 +2,10 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 5: binary and multiclass classification. One registry serves every task (`random_forest` is a regressor or a classifier depending on the task). Classifier baselines (`majority`, `single_feature`, `composite`), `logistic`, and classifier versions of every tree, boosting, k-NN, SVM and MLP model. 12 classification metrics plus reliability tables. Imbalance handling and calibration (`dstk.models.imbalance`). Breast cancer and wine demos. 240 tests.
+- Breast cancer, 5-fold log loss: majority 0.661, logistic 0.074, SVM 0.087, CatBoost 0.093, hist_gb 0.106, random forest 0.131. Wine: logistic 0.081, hist_gb 0.093.
+- On a 5%-positive dataset: balanced logistic regression without calibration had calibration error 0.355 and log loss 0.594. With calibration on the original rows it is 0.005 and 0.198.
+- scikit-learn 1.9-1.10 deprecations: `SVC(probability=True)` (now Platt scaling via CalibratedClassifierCV) and `LogisticRegression(C=...)` (now alpha = 1/C, still configured as C).
 - Step 4: model registry (`dstk.models`: 17 regression models including 3 baselines), metrics with cluster bootstrap and the luck hurdle (`dstk.metrics`), the experiment store (`dstk.store`), the run engine (`dstk.run`), `dstk run` / `dstk runs` / `--reproduce`, and the diabetes demo. 194 tests.
 - Diabetes demo, 5-fold out-of-fold RMSE: mean 78.5, ridge 53.5, catboost 54.4, extra trees 55.1, random forest 55.8, hist_gb 58.8. Linear models win on 442 rows, as expected.
 - Reproduction checks match exactly for ridge, and to 1.7e-13 for the random forest (parallel tree summation order).

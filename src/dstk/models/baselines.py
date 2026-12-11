@@ -2,7 +2,8 @@
 
 import numpy as np
 import pandas as pd
-from sklearn.base import BaseEstimator, RegressorMixin
+from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
+from sklearn.linear_model import LogisticRegression
 from sklearn.utils.validation import check_is_fitted
 
 
@@ -71,3 +72,68 @@ class CompositeRegressor(RegressorMixin, BaseEstimator):
     def predict(self, X):
         check_is_fitted(self, "sign_")
         return self.intercept_ + self.slope_ * np.nan_to_num(self._score(pd.DataFrame(X)))
+
+
+def _auc_strength(x: np.ndarray, y: np.ndarray) -> float:
+    """Best one-vs-rest |2*AUC - 1| of x over the classes in y (0 if undefined)."""
+    ok = ~np.isnan(x)
+    x, y = x[ok], y[ok]
+    if len(x) < 3 or np.std(x) == 0:
+        return 0.0
+    ranks = pd.Series(x).rank().to_numpy()
+    best = 0.0
+    for c in np.unique(y):
+        pos = y == c
+        n1, n0 = pos.sum(), (~pos).sum()
+        if n1 and n0:
+            auc = (ranks[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)
+            best = max(best, abs(2 * auc - 1))
+    return best
+
+
+class SingleFeatureClassifier(ClassifierMixin, BaseEstimator):
+    """A logistic curve on the one feature that best separates the classes in training."""
+
+    def fit(self, X, y):
+        X = pd.DataFrame(X).reset_index(drop=True)
+        y = np.asarray(y)
+        strength = {c: _auc_strength(X[c].to_numpy(dtype=float), y) for c in X.columns}
+        self.feature_ = str(max(strength, key=strength.get))
+        self.model_ = LogisticRegression(max_iter=1000).fit(self._x(X), y)
+        self.classes_ = self.model_.classes_
+        self.n_features_in_ = X.shape[1]
+        return self
+
+    def _x(self, X) -> np.ndarray:
+        return np.nan_to_num(pd.DataFrame(X)[self.feature_].to_numpy(dtype=float))[:, None]
+
+    def predict_proba(self, X):
+        check_is_fitted(self, "model_")
+        return self.model_.predict_proba(self._x(X))
+
+    def predict(self, X):
+        return self.classes_[np.argmax(self.predict_proba(X), axis=1)]
+
+
+class CompositeClassifier(ClassifierMixin, BaseEstimator):
+    """Binary: the equal-weighted signed composite score, through one logistic curve."""
+
+    def fit(self, X, y):
+        y = np.asarray(y)
+        if len(np.unique(y)) != 2:
+            raise ValueError("the composite classifier is for binary targets")
+        self.score_ = CompositeRegressor().fit(X, (y == np.unique(y)[1]).astype(float))
+        self.model_ = LogisticRegression(max_iter=1000).fit(self._x(X), y)
+        self.classes_ = self.model_.classes_
+        self.n_features_in_ = pd.DataFrame(X).shape[1]
+        return self
+
+    def _x(self, X) -> np.ndarray:
+        return np.nan_to_num(self.score_._score(pd.DataFrame(X)))[:, None]
+
+    def predict_proba(self, X):
+        check_is_fitted(self, "model_")
+        return self.model_.predict_proba(self._x(X))
+
+    def predict(self, X):
+        return self.classes_[np.argmax(self.predict_proba(X), axis=1)]

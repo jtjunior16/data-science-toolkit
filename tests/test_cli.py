@@ -129,3 +129,19 @@ def test_run_runs_and_reproduce(tmp_path, capsys):
     assert main(["run", str(cfg), "--reproduce", run_id]) == 0
     assert "MATCHES" in capsys.readouterr().out
     assert main(["run", str(cfg), "--models", "magic"]) == 2
+
+
+def test_classification_demo_runs(tmp_path, capsys):
+    import yaml
+
+    for name in ("breast_cancer", "wine"):
+        data = tmp_path / name / f"{name}.parquet"
+        assert main(["demo", name, str(data)]) == 0
+        cfg = data.with_suffix(".yaml")
+        raw = yaml.safe_load(cfg.read_text())
+        raw["run"] = {"bootstrap": 50}
+        cfg.write_text(yaml.safe_dump(raw))
+        assert main(["check", str(cfg), "--strict"]) == 0
+        assert main(["run", str(cfg), "--models", "majority,logistic"]) == 0
+    out = capsys.readouterr().out
+    assert "log_loss" in out and "log_loss_mc" in out

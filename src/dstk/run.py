@@ -19,11 +19,10 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 
 from dstk._version import __version__
-from dstk.config import Config, ModelEntry, PreprocessConfig
+from dstk.config import ClassificationConfig, Config, ModelEntry, PreprocessConfig
 from dstk.features import build_features, model_feature_columns
 from dstk.loaders import load_data
 from dstk.metrics import (
@@ -32,11 +31,14 @@ from dstk.metrics import (
     luck_hurdle,
     metrics_for,
     primary_metric,
+    reliability,
     score,
     skill_vs_null,
 )
 from dstk.models import NULL_MODEL, default_models, get_model, make_estimator
+from dstk.models.imbalance import ImbalancedClassifier
 from dstk.preprocess import build_preprocessor
+from dstk.problem import ProblemType
 from dstk.sealed import TRAIN, assign_split, config_hash
 from dstk.splits import Fold, describe_folds, make_splits, resolve_method, validate_folds
 from dstk.store import RunStore
@@ -54,6 +56,8 @@ class Prepared:
     target: str
     data_hash: str
     clusters: np.ndarray | None = None  # bootstrap clusters (dates, else groups)
+    classes: list | None = None  # classification: labels in code order (binary: positive last)
+    codes: np.ndarray | None = None  # classification: class code per row (NaN = no target)
     null_oof: pd.DataFrame | None = field(default=None, repr=False)
 
 
@@ -73,7 +77,45 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     clusters = built[cluster_col].to_numpy() if cluster_col else None
     digest = pd.util.hash_pandas_object(raw, index=False).to_numpy()
     data_hash = hashlib.sha256(digest.tobytes()).hexdigest()[:12]
-    return Prepared(cfg, built, features, labels, folds, d.targets[0], data_hash, clusters)
+    target = d.targets[0]
+    classes = codes = None
+    if cfg.task.classification:
+        classes = class_order(cfg, built.loc[(labels == TRAIN).to_numpy(), target])
+        codes = encode(built[target], classes)
+    return Prepared(
+        cfg, built, features, labels, folds, target, data_hash, clusters, classes, codes
+    )
+
+
+def _sortable(v):
+    return (0, v, "") if isinstance(v, int | float | np.number) else (1, 0, str(v))
+
+
+def class_order(cfg: Config, y: pd.Series) -> list:
+    """Training labels in code order. Binary: the positive class gets code 1."""
+    seen = [v.item() if isinstance(v, np.generic) else v for v in pd.unique(y.dropna())]
+    classes = sorted(seen, key=_sortable)
+    if cfg.task is ProblemType.BINARY:
+        if len(classes) != 2:
+            raise ValueError(f"a binary target needs 2 classes in training, found {classes}")
+        pos = cfg.classification.positive_class
+        if pos is not None:
+            match = [c for c in classes if c == pos or str(c) == str(pos)]
+            if not match:
+                raise ValueError(f"positive_class {pos!r} is not a training label {classes}")
+            i = classes.index(match[0])
+            classes = classes[:i] + classes[i + 1 :] + [match[0]]
+    elif cfg.task is ProblemType.MULTICLASS and len(classes) < 3:
+        raise ValueError(f"a multiclass target needs 3+ classes in training, found {classes}")
+    return classes
+
+
+def encode(y: pd.Series, classes: list) -> np.ndarray:
+    """Class code per row; NaN where the target is missing or a label unseen in training."""
+    lookup = {str(c): i for i, c in enumerate(classes)}
+    return y.map(lambda v: np.nan if pd.isna(v) else lookup.get(str(v), np.nan)).to_numpy(
+        dtype=float
+    )
 
 
 def entry_config(cfg: Config, entry: ModelEntry) -> Config:
@@ -95,39 +137,92 @@ def _deep_merge(a: dict, b: dict) -> dict:
     return out
 
 
+def entry_classification(cfg: Config, entry: ModelEntry) -> ClassificationConfig:
+    """The classification settings with the model's override merged in."""
+    if not entry.classification:
+        return cfg.classification
+    return ClassificationConfig.model_validate(
+        {**cfg.classification.model_dump(), **entry.classification}
+    )
+
+
 def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
     cfg = entry_config(prep.cfg, entry)
     pre = build_preprocessor(cfg, prep.df, prep.features)
     est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed)
+    if prep.classes is not None:
+        cc = entry_classification(cfg, entry)
+        if (cc.class_weight, cc.resample, cc.calibrate) != ("none", "none", "none"):
+            est = ImbalancedClassifier(
+                est, cc.class_weight, cc.resample, cc.calibrate, random_state=cfg.seed
+            )
     return Pipeline([("preprocess", pre), ("model", est)])
 
 
 def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
+    if prep.codes is not None:
+        return rows[~np.isnan(prep.codes[rows])]
     return rows[prep.df[prep.target].iloc[rows].notna().to_numpy()]
+
+
+def _y(prep: Prepared, rows: np.ndarray) -> np.ndarray:
+    if prep.codes is not None:
+        return prep.codes[rows].astype(int)
+    return prep.df[prep.target].iloc[rows].to_numpy(dtype=float)
+
+
+def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipeline:
+    """Fit the model's pipeline on these rows (weights, resampling and calibration happen
+    inside the model step, on these rows only)."""
+    pipe = make_pipeline(prep, entry)
+    return pipe.fit(prep.df.iloc[rows][prep.features], _y(prep, rows))
+
+
+def pred_columns(prep: Prepared) -> list[str]:
+    """OOF prediction columns: `pred` (regression, binary P(positive)) or one per class."""
+    if prep.classes is None or len(prep.classes) == 2:
+        return ["pred"]
+    return [f"p_{c}" for c in prep.classes]
+
+
+def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
+    """Regression: predictions. Classification: rows x classes probabilities (all classes,
+    in code order, even if a training fold lacked one)."""
+    if prep.classes is None:
+        return np.asarray(model.predict(X[prep.features]), dtype=float)
+    proba = np.asarray(model.predict_proba(X[prep.features]), dtype=float)
+    full = np.zeros((len(X), len(prep.classes)))
+    full[:, np.asarray(model.classes_, dtype=int)] = proba
+    return full
 
 
 def cross_validate(prep: Prepared, entry: ModelEntry) -> pd.DataFrame:
     """Out-of-fold predictions for every train row with a target."""
-    pipe = make_pipeline(prep, entry)
     d = prep.cfg.dataset
     parts = []
     for fold in prep.folds:
         tr, va = _has_target(prep, fold.train), _has_target(prep, fold.valid)
         if len(tr) == 0 or len(va) == 0:
             continue
-        X_tr, X_va = prep.df.iloc[tr], prep.df.iloc[va]
-        model = clone(pipe).fit(X_tr[prep.features], X_tr[prep.target])
-        part = pd.DataFrame(
-            {
-                "row_id": X_va[d.row_id].to_numpy(),
-                "fold": fold.name,
-                "y": X_va[prep.target].to_numpy(dtype=float),
-                "pred": np.asarray(model.predict(X_va[prep.features]), dtype=float),
-            }
-        )
+        model = fit_pipeline(prep, entry, tr)
+        X_va = prep.df.iloc[va]
+        out = predict(prep, model, X_va)
+        part = pd.DataFrame({"row_id": X_va[d.row_id].to_numpy(), "fold": fold.name})
         for role in (d.time, d.group):
             if role:
-                part.insert(2, role, X_va[role].to_numpy())
+                part[role] = X_va[role].to_numpy()
+        part["y"] = _y(prep, va)
+        if prep.classes is None:
+            part["pred"] = out
+        else:
+            labels = np.asarray(prep.classes, dtype=object)
+            part["y_label"] = labels[part["y"].to_numpy()]
+            if len(prep.classes) == 2:
+                part["pred"] = out[:, 1]
+            else:
+                for i, col in enumerate(pred_columns(prep)):
+                    part[col] = out[:, i]
+            part["pred_label"] = labels[out.argmax(axis=1)]
         part["_pos"] = va
         parts.append(part)
     return pd.concat(parts, ignore_index=True)
@@ -139,23 +234,28 @@ def null_predictions(prep: Prepared) -> pd.DataFrame:
     return prep.null_oof
 
 
+def _p(prep: Prepared, frame: pd.DataFrame) -> np.ndarray:
+    cols = pred_columns(prep)
+    return frame[cols[0]].to_numpy() if len(cols) == 1 else frame[cols].to_numpy()
+
+
 def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     cfg = prep.cfg
     metrics = metrics_for(cfg.task)
     primary = primary_metric(cfg.task, cfg.run.metric)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
-    y, p = oof["y"].to_numpy(), oof["pred"].to_numpy()
+    y, p = oof["y"].to_numpy(), _p(prep, oof)
     kw = {"samples": cfg.run.bootstrap, "seed": cfg.seed}
     pooled = score(y, p, metrics, clusters, alpha=cfg.run.alpha, **kw)
     by_fold = {
-        name: {m.name: m.fn(g["y"].to_numpy(), g["pred"].to_numpy()) for m in metrics}
+        name: {m.name: m.fn(g["y"].to_numpy(), _p(prep, g)) for m in metrics}
         for name, g in oof.groupby("fold", sort=False)
     }
     keys = ["_pos", "fold"]  # backtest folds can share rows, so match on both
-    null_oof = null_predictions(prep)[[*keys, "pred"]]
-    null = oof[keys].merge(null_oof, on=keys, how="left")["pred"].to_numpy()
+    null_oof = null_predictions(prep)[[*keys, *pred_columns(prep)]]
+    null = _p(prep, oof[keys].merge(null_oof, on=keys, how="left"))
     skill = skill_vs_null(y, p, null, primary, clusters, **kw)
-    return {
+    out = {
         "primary": primary.name,
         "scores": {k: vars(v) for k, v in pooled.items()},
         "by_fold": by_fold,
@@ -167,16 +267,21 @@ def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
             "clusters": cfg.dataset.time or cfg.dataset.group,
         },
     }
+    if prep.classes is not None:
+        out["classes"] = prep.classes
+        out["class_counts"] = {str(c): int((y == i).sum()) for i, c in enumerate(prep.classes)}
+        out["reliability"] = reliability(y, p)
+    return out
 
 
 def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
     """The pipeline refitted on every train row with a target, plus what scoring needs."""
     rows = _has_target(prep, np.flatnonzero(prep.labels.to_numpy() == TRAIN))
-    X = prep.df.iloc[rows]
-    pipe = make_pipeline(prep, entry).fit(X[prep.features], X[prep.target])
+    pipe = fit_pipeline(prep, entry, rows)
     return {
         "pipeline": pipe,
         "features": prep.features,
+        "classes": prep.classes,  # a classifier predicts codes 0..K-1 into this list
         "task": prep.cfg.task.value,
         "target": prep.target,
         "model": entry.model,
@@ -217,8 +322,11 @@ def run_one(
         "model": entry.model,
         "label": entry.label,
         "family": model_def.family,
-        "params": {**model_def.defaults, **entry.params},
+        "params": {**model_def.defaults_for(cfg.task), **entry.params},
         "preprocess_override": entry.preprocess,
+        "classification": (
+            entry_classification(cfg, entry).model_dump() if prep.classes is not None else None
+        ),
         "features": prep.features,
         "n_features": len(prep.features),
         "n_train_rows": int((prep.labels == TRAIN).sum()),
