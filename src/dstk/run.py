@@ -39,6 +39,7 @@ from dstk.loaders import load_data
 from dstk.metrics import (
     COVERAGE,
     Skill,
+    brier_by_time,
     hurdle_z,
     luck_hurdle,
     metrics_for,
@@ -50,11 +51,13 @@ from dstk.metrics import (
     reliability,
     score,
     skill_vs_null,
+    survival_calibration,
 )
 from dstk.models import NULL_MODEL, default_models, get_model, grid_for, make_estimator
 from dstk.models.imbalance import ImbalancedClassifier
 from dstk.models.quantile import level_column, middle_level
 from dstk.models.selection import TopKSelector
+from dstk.models.survival import survival_column
 from dstk.preprocess import build_preprocessor
 from dstk.problem import ProblemType
 from dstk.sealed import TRAIN, assign_split, config_hash
@@ -80,6 +83,14 @@ class Prepared:
     train_y: np.ndarray | None = None  # ranking with train_target: rank: what models learn
     levels: tuple[float, ...] | None = None  # quantile: the levels each model predicts
     multilabel: list[str] | None = None  # multi-label: the 0/1 target columns, in order
+    event: str | None = None  # survival: the event column (1 = seen, 0 = censored)
+    times: tuple[float, ...] | None = None  # survival: the times models predict S(t) at
+
+    @property
+    def grid(self) -> tuple[float, ...] | None:
+        """What the task's metrics are bound to: quantile levels or survival times."""
+        return self.levels if self.levels is not None else self.times
+
     null_oof: pd.DataFrame | None = field(default=None, repr=False)
 
 
@@ -111,6 +122,9 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     prep.levels = cfg.levels()
     if multi:
         prep.multilabel = list(d.targets)
+    if cfg.task is ProblemType.SURVIVAL:
+        prep.event = d.event
+        prep.times = survival_times(cfg, built.loc[(labels == TRAIN).to_numpy()], target)
     rank_col = cfg.rank_column()
     if rank_col:
         prep.rank_groups = built[rank_col].to_numpy()
@@ -119,6 +133,20 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
             # each row's percentile within its own group: same-group rows only, point in time
             prep.train_y = built[target].groupby(built[rank_col]).rank(pct=True).to_numpy()
     return prep
+
+
+def survival_times(cfg: Config, train: pd.DataFrame, target: str) -> tuple[float, ...]:
+    """The prediction times: survival.times, else evenly spaced quantiles of the training rows'
+    event times (training rows only; the sealed test never sets them), to 4 significant
+    figures."""
+    if cfg.survival.times:
+        return tuple(cfg.survival.times)
+    seen = train[train[cfg.dataset.event] == 1][target].dropna().to_numpy(dtype=float)
+    if len(seen) < 2:
+        raise ValueError("a survival task needs at least 2 training rows with an event")
+    k = cfg.survival.n_times
+    qs = np.quantile(seen, np.arange(1, k + 1) / (k + 1))
+    return tuple(sorted({float(f"{q:.4g}") for q in qs if q > 0}))
 
 
 def _sortable(v):
@@ -194,7 +222,7 @@ def entry_classification(cfg: Config, entry: ModelEntry) -> ClassificationConfig
 def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
     cfg = entry_config(prep.cfg, entry)
     pre = build_preprocessor(cfg, prep.df, prep.features)
-    est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed, prep.levels)
+    est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed, prep.levels, prep.times)
     cc = entry_classification(cfg, entry)
     imbalance = (cc.class_weight, cc.resample, cc.calibrate) != ("none", "none", "none")
     if imbalance and cfg.task not in (ProblemType.BINARY, ProblemType.MULTICLASS):
@@ -208,6 +236,8 @@ def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
                 est, cc.class_weight, cc.resample, cc.calibrate, random_state=cfg.seed
             )
     steps = [("preprocess", pre)]
+    if entry.select and prep.times is not None:
+        raise ValueError("in-fold feature selection (select) isn't available for survival yet")
     if entry.select:
         discrete = prep.classes is not None and cfg.task is not ProblemType.ORDINAL
         steps.append(
@@ -221,6 +251,9 @@ def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
         return rows[~np.isnan(prep.codes[rows])]
     if prep.multilabel is not None:
         return rows[prep.df[prep.multilabel].iloc[rows].notna().all(axis=1).to_numpy()]
+    if prep.event is not None:
+        both = prep.df[[prep.target, prep.event]].iloc[rows].notna().all(axis=1)
+        return rows[both.to_numpy()]
     return rows[prep.df[prep.target].iloc[rows].notna().to_numpy()]
 
 
@@ -230,12 +263,17 @@ def _y(prep: Prepared, rows: np.ndarray) -> np.ndarray:
         return prep.codes[rows].astype(int)
     if prep.multilabel is not None:
         return prep.df[prep.multilabel].iloc[rows].to_numpy(dtype=float).astype(int)
+    if prep.event is not None:  # rows x 2: [duration, event]
+        return prep.df[[prep.target, prep.event]].iloc[rows].to_numpy(dtype=float)
     return prep.df[prep.target].iloc[rows].to_numpy(dtype=float)
 
 
 def truth_columns(prep: Prepared) -> list[str]:
-    """OOF columns holding the target: `y`, or `y_<label>` per multi-label target."""
-    return [f"y_{t}" for t in prep.multilabel] if prep.multilabel is not None else ["y"]
+    """OOF columns holding the target: `y`, `y_<label>` per multi-label target, or `y` and
+    `event` (survival)."""
+    if prep.multilabel is not None:
+        return [f"y_{t}" for t in prep.multilabel]
+    return ["y", "event"] if prep.event is not None else ["y"]
 
 
 def _truth(prep: Prepared, frame: pd.DataFrame) -> np.ndarray:
@@ -267,6 +305,8 @@ def pred_columns(prep: Prepared) -> list[str]:
         return [level_column(q) for q in prep.levels]
     if prep.multilabel is not None:
         return [f"p_{t}" for t in prep.multilabel]
+    if prep.times is not None:
+        return [survival_column(t) for t in prep.times]
     if prep.classes is None or len(prep.classes) == 2:
         return ["pred"]
     return [f"p_{c}" for c in prep.classes]
@@ -287,7 +327,7 @@ def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
 
 def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray, groups: np.ndarray | None = None):
     """X -> the primary metric as a loss (higher = worse), for permutation importance."""
-    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.levels)
+    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.grid)
     sign = -1.0 if m.greater_is_better else 1.0
 
     def loss(X: pd.DataFrame) -> float:
@@ -322,12 +362,12 @@ def cross_validate(
             if role:
                 part[role] = X_va[role].to_numpy()
         y_va = _y(prep, va)
-        if prep.multilabel is not None:
+        if y_va.ndim == 2:  # multi-label labels, or survival [duration, event]
             for j, col in enumerate(truth_columns(prep)):
                 part[col] = y_va[:, j]
         else:
             part["y"] = y_va
-        if prep.levels is not None or prep.multilabel is not None:
+        if prep.levels is not None or prep.multilabel is not None or prep.times is not None:
             for i, col in enumerate(pred_columns(prep)):
                 part[col] = out[:, i]
         elif prep.classes is None:
@@ -370,8 +410,8 @@ def _rank_groups(prep: Prepared, frame: pd.DataFrame) -> np.ndarray | None:
 
 def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     cfg = prep.cfg
-    metrics = metrics_for(cfg.task, prep.levels)
-    primary = primary_metric(cfg.task, cfg.run.metric, prep.levels)
+    metrics = metrics_for(cfg.task, prep.grid)
+    primary = primary_metric(cfg.task, cfg.run.metric, prep.grid)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
     y, p = _truth(prep, oof), _p(prep, oof)
     groups = _rank_groups(prep, oof)
@@ -405,6 +445,13 @@ def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
         out["labels"] = prep.multilabel
         out["per_label"] = per_label(y, p, prep.multilabel)
         out["reliability"] = reliability(y.ravel(), p.ravel())  # every row-label pair
+    if prep.times is not None:
+        out["survival"] = {
+            "times": list(prep.times),
+            "columns": pred_columns(prep),
+            "brier_by_time": brier_by_time(y, p, prep.times),
+            "calibration": survival_calibration(y, p, prep.times),
+        }
     if prep.levels is not None:
         out["quantile"] = quantile_summary(prep.levels, y, p, clusters, cfg.run.alpha, kw)
     return out
@@ -433,6 +480,7 @@ def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
         "classes": prep.classes,  # a classifier predicts codes 0..K-1 into this list
         "levels": list(prep.levels) if prep.levels is not None else None,
         "labels": prep.multilabel,  # multi-label: the target columns, in output order
+        "times": list(prep.times) if prep.times is not None else None,  # survival
         "task": prep.cfg.task.value,
         "target": prep.target,
         "model": entry.model,
@@ -477,10 +525,11 @@ def explain_run(
                 prep.cfg.seed,
                 multilabel=prep.multilabel is not None,
                 budget=None if ex.shap == "on" else ex.shap_budget,
-                output=middle_level(prep.levels) if prep.levels is not None else None,
+                output=_shap_output(prep),
                 output_name=(
                     level_column(prep.levels[middle_level(prep.levels)]) if prep.levels else None
                 ),
+                units=SURVIVAL_SHAP_UNITS if prep.times is not None else None,
             )
         except ShapSkipped as why:
             out["meta"]["shap_skipped"] = f"{why}. Permutation importance is shown instead."
@@ -495,6 +544,23 @@ def explain_run(
             "background": len(background),
         }
     return out
+
+
+SURVIVAL_SHAP_UNITS = "risk (1 minus the mean predicted survival over the time grid)"
+
+
+def survival_risk(s: np.ndarray) -> np.ndarray:
+    """One risk number per row from its survival curve: 1 - mean S(t) over the grid."""
+    return 1 - np.asarray(s, dtype=float).mean(axis=1)
+
+
+def _shap_output(prep: Prepared):
+    """What SHAP explains when a model has several outputs per row."""
+    if prep.levels is not None:
+        return middle_level(prep.levels)
+    if prep.times is not None:
+        return survival_risk
+    return None
 
 
 @dataclass

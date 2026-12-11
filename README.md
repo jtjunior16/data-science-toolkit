@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking and quantile (prediction-interval) problems (steps 1-11 of 15). Survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval) and survival problems (steps 1-12 of 15). Forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-11)
+## Quickstart (works today: steps 1-12)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -299,6 +299,24 @@ probability score (primary), MAE in classes, quadratic weighted kappa, plus log 
 accuracy, macro F1 and calibration. Multi-label models fit one binary classifier per label;
 metrics are log loss over labels (primary), mean ROC and PR AUC, Brier, Hamming loss, micro
 and macro F1 and exact match, with each label's scores on Model detail.
+
+### Survival / time-to-event (step 12)
+```bash
+uv run dstk demo survival demo/survival.parquet   # 600 rows, about 30% censored
+```
+```yaml
+task: survival
+dataset:
+  target: duration   # time to the event, or to censoring
+  event: event       # 1 = the event was seen, 0 = censored
+survival:
+  times: [1, 2, 5, 10]   # optional; default: 9 quantiles of the training event times
+```
+Every model predicts the chance of no event yet at each time (`s_1`, `s_2`, ...): `kaplan_meier`
+(null), `cox`, `weibull`, `knn`, and `xgboost` with a Cox objective. Metrics: integrated Brier
+score with censoring weights (primary), C-index, Brier at the middle time and calibration gap.
+Model detail shows observed survival by predicted-risk third and predicted against observed
+survival.
 
 SHAP has a time budget: under `explain.shap: auto` the toolkit times a sample of predictions
 first and skips the generic method when it would take longer than `explain.shap_budget`

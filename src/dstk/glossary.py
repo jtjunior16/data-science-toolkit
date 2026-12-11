@@ -340,6 +340,21 @@ _CHART = {
         "columns.",
         group="chart",
     ),
+    "event": Term(
+        "Event",
+        "1 if the event was seen; 0 if the row was censored (it left before any event, so we "
+        "only know the event, if any, came later).",
+        group="chart",
+    ),
+    "time": Term("Time", "Time since the start, in the duration column's units.", group="chart"),
+    "survival": Term(
+        "Survival", "Share of rows with no event yet by this time (Kaplan-Meier).", group="chart"
+    ),
+    "group": Term(
+        "Group",
+        "A group of rows: in survival charts, a third of the rows by predicted risk.",
+        group="chart",
+    ),
     "prevalence": Term("Prevalence", "Share of rows where the label is on (1).", group="chart"),
 }
 
@@ -382,6 +397,10 @@ _METRIC_LABELS = {
     "f1_micro": "Micro F1",
     "f1_macro_ml": "Macro F1",
     "subset_accuracy": "Exact match",
+    "ibs": "Integrated Brier score",
+    "c_index": "C-index",
+    "brier_mid": "Brier (middle time)",
+    "km_gap": "Calibration gap",
 }
 
 TERMS: dict[str, Term] = {
@@ -413,6 +432,12 @@ def term(key: str) -> Term | None:
         return Term(
             f"P({key[2:]})",
             f"The out-of-fold probability of {key[2:]} (a class, or a label being on).",
+            group="chart",
+        )
+    if re.fullmatch(r"s_\d+(?:\.\d+)?(?:e[+-]?\d+)?", key):  # survival prediction column
+        return Term(
+            f"S({key[2:]})",
+            f"The predicted chance of no event yet by time {key[2:]} (out of fold).",
             group="chart",
         )
     if key.startswith("y_") and key != "y_label" and len(key) > 2:  # multi-label truth

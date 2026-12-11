@@ -425,12 +425,14 @@ def build_parser() -> argparse.ArgumentParser:
             "multiclass",
             "ordinal",
             "multilabel",
+            "survival",
             "panel",
             "ranking",
             "quantile",
             *BUNDLED,
         ],
-        help="synthetic (regression, binary, multiclass, ordinal, multilabel, panel, ranking), "
+        help="synthetic (regression, binary, multiclass, ordinal, multilabel, survival, panel, "
+        "ranking), "
         "a bundled "
         "scikit-learn dataset (diabetes, breast_cancer, wine), or quantile (diabetes as a "
         "prediction-interval task)",

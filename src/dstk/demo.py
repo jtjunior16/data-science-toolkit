@@ -17,6 +17,7 @@ SUPPORTED = (
     ProblemType.MULTICLASS,
     ProblemType.QUANTILE,
     ProblemType.ORDINAL,
+    ProblemType.SURVIVAL,
 )
 
 
@@ -56,6 +57,13 @@ def make_tabular(
         df["target"] = signal + noise
     elif task is ProblemType.QUANTILE:
         df["target"] = signal + noise * (0.5 + 0.2 * df["x4"].to_numpy())
+    elif task is ProblemType.SURVIVAL:
+        # Weibull times whose hazard rises with the signal; about 30% censored at random
+        hazard = np.exp(0.6 * (signal - signal.mean()))
+        event_time = 10 * (-np.log(rng.uniform(size=n)) / hazard) ** (1 / 1.5)
+        censor_time = rng.exponential(scale=25, size=n)
+        df["target"] = np.round(np.minimum(event_time, censor_time), 3)
+        df["event"] = (event_time <= censor_time).astype(int)
     elif task is ProblemType.ORDINAL:  # ratings 1 to 5, from equal-width bands of the score
         score = signal + noise
         cuts = np.quantile(score, [0.15, 0.4, 0.7, 0.9])
@@ -87,7 +95,8 @@ def demo_config(task: str | ProblemType, path: str, name: str | None = None) -> 
             "group": "group",
             "target": "target",
             "split": "split",
-        },
+        }
+        | ({"event": "event"} if ProblemType(task) is ProblemType.SURVIVAL else {}),
     }
 
 

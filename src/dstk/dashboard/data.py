@@ -149,7 +149,10 @@ def confusion(oof: pd.DataFrame, classes: list | None = None) -> pd.DataFrame:
 
 
 def truth(oof: pd.DataFrame) -> np.ndarray:
-    """The target from OOF rows: `y`, or the rows x labels matrix of `y_<label>` columns."""
+    """The target from OOF rows: `y`; [`y`, `event`] for survival; or the rows x labels
+    matrix of `y_<label>` columns (multi-label)."""
+    if "event" in oof.columns:
+        return oof[["y", "event"]].to_numpy(dtype=float)
     if "y" in oof.columns:
         return oof["y"].to_numpy()
     return oof[[c for c in oof.columns if c.startswith("y_") and c != "y_label"]].to_numpy()
@@ -159,17 +162,31 @@ def prediction_columns(oof: pd.DataFrame, levels=None) -> list[str]:
     """The OOF columns a metric scores: quantile levels, class probabilities, or `pred`."""
     if levels:
         return [level_column(q) for q in levels]
+    survival = [c for c in oof.columns if c.startswith("s_")]
+    if survival:
+        return survival
     return [c for c in oof.columns if c.startswith("p_")] or ["pred"]
 
 
+def metric_grid(project: Project, run_id: str):
+    """What a run's metrics are bound to: quantile levels, or the survival times it used."""
+    levels = project.cfg.levels()
+    if levels is not None:
+        return levels
+    times = project.store.metrics(run_id).get("survival", {}).get("times")
+    return tuple(times) if times else None
+
+
 def metric_over_time(
-    oof: pd.DataFrame, time_col: str | None, metric: str, levels=None
+    oof: pd.DataFrame, time_col: str | None, metric: str, grid=None
 ) -> pd.DataFrame:
-    """The primary metric per validation date (time-indexed data only)."""
+    """The primary metric per validation date (time-indexed data only). grid: quantile levels
+    or survival times, for the metrics that need them."""
     if not time_col or time_col not in oof.columns:
         return pd.DataFrame()
-    m = METRICS[metric].bind(levels)
-    p_cols = prediction_columns(oof, levels)
+    m = METRICS[metric].bind(grid)
+    is_levels = grid is not None and not any(c.startswith("s_") for c in oof.columns)
+    p_cols = prediction_columns(oof, grid if is_levels else None)
     p_cols = p_cols if len(p_cols) > 1 else []
     rows = []
     for t, g in oof.groupby(time_col):
@@ -207,6 +224,7 @@ def paired_difference(
     oa, ob = project.store.oof(a), project.store.oof(b)
     keys = ["row_id", "fold"]
     levels = project.cfg.levels()
+    grid = metric_grid(project, a)
     p_cols = prediction_columns(oa, levels)
     merged = oa.merge(ob[[*keys, *p_cols]], on=keys, suffixes=("_a", "_b"))
     if merged.empty:
@@ -218,7 +236,7 @@ def paired_difference(
         return merged[cols[0]].to_numpy() if len(cols) == 1 else merged[cols].to_numpy()
 
     pa, pb = pick("a"), pick("b")
-    m = METRICS[metric].bind(levels)
+    m = METRICS[metric].bind(grid)
     time_col = project.cfg.dataset.time
     clusters = merged[time_col].to_numpy() if time_col and time_col in merged else None
     rank_col = project.cfg.rank_column()
@@ -423,3 +441,30 @@ def interval_rows(oof: pd.DataFrame, levels) -> pd.DataFrame:
 def label_scores(metrics: dict) -> pd.DataFrame:
     """One row per label: prevalence and its own binary scores."""
     return pd.DataFrame(metrics["per_label"])
+
+
+# --- survival ----------------------------------------------------------------------------------
+def survival_calibration_table(metrics: dict) -> pd.DataFrame:
+    """Per prediction time: mean predicted survival and the observed (Kaplan-Meier) survival."""
+    return pd.DataFrame(metrics["survival"]["calibration"])
+
+
+RISK_GROUPS = ("low risk", "middle", "high risk")
+
+
+def risk_groups(oof: pd.DataFrame, n_points: int = 60) -> pd.DataFrame:
+    """Observed (Kaplan-Meier) survival of the rows in each third of predicted risk (risk = 1 -
+    mean predicted survival), on a common time axis: long table of group, time, survival."""
+    from dstk.models.survival import km_curve
+
+    cols = [c for c in oof.columns if c.startswith("s_")]
+    risk = 1 - oof[cols].to_numpy(dtype=float).mean(axis=1)
+    third = pd.qcut(pd.Series(risk).rank(method="first"), 3, labels=list(RISK_GROUPS))
+    t, e = oof["y"].to_numpy(dtype=float), oof["event"].to_numpy().astype(bool)
+    grid = np.linspace(0, float(np.quantile(t, 0.95)), n_points)
+    rows = []
+    for g in RISK_GROUPS:
+        m = (third == g).to_numpy()
+        for x, s in zip(grid, km_curve(t[m], e[m], grid), strict=True):
+            rows.append({"group": g, "time": float(x), "survival": float(s), "count": int(m.sum())})
+    return pd.DataFrame(rows)

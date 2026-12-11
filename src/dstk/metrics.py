@@ -6,6 +6,8 @@ for multiclass and ordinal tasks a rows x classes matrix (ordinal: classes in or
 Multi-label metrics take a rows x labels 0/1 matrix and a rows x labels matrix of P(label).
 Quantile metrics take the target and a rows x levels matrix of predicted quantiles; they need
 the levels, bound by `metrics_for(task, levels)` (a metric used without them raises).
+Survival metrics take a rows x 2 array [duration, event] and a rows x times matrix of predicted
+survival probabilities; the times are bound the same way.
 
 Each metric has a one-line definition (the glossary reads these). Scores are computed on
 pooled out-of-fold predictions, with a (1 - alpha) bootstrap interval. When the data has
@@ -471,7 +473,76 @@ def _qce(y: Arr, p: Arr, levels) -> float:
     return float(np.mean([abs(r["observed"] - r["level"]) for r in rows]))
 
 
+# survival: y = rows x 2 [duration, event], p = rows x times S(t | x), times ascending
+_G_FLOOR = 0.05  # censoring weights are capped at 1 / 0.05 so late rows can't dominate
+
+
+def _surv(y: Arr, p: Arr, times):
+    from dstk.models.survival import km_curve
+
+    y = np.asarray(y, float)
+    t, e = y[:, 0], y[:, 1].astype(bool)
+    return t, e, np.asarray(p, float), np.asarray(times, float), km_curve
+
+
+def brier_by_time(y: Arr, p: Arr, times) -> list[float]:
+    """Time-dependent Brier score at each time, with inverse-probability-of-censoring weights
+    (Graf et al., 1999): rows censored before t drop out, the rest are reweighted."""
+    t, e, p, times, km = _surv(y, p, times)
+    g_event = np.maximum(km(t, ~e, np.nextafter(t, -np.inf)), _G_FLOOR)  # G(T_i-)
+    g_at = np.maximum(km(t, ~e, times), _G_FLOOR)
+    out = []
+    for k, tau in enumerate(times):
+        died = (t <= tau) & e
+        alive = t > tau
+        bs = p[:, k] ** 2 * died / g_event + (1 - p[:, k]) ** 2 * alive / g_at[k]
+        out.append(float(np.mean(bs)))
+    return out
+
+
+def _ibs(y: Arr, p: Arr, times) -> float:
+    bs, times = brier_by_time(y, p, times), np.asarray(times, float)
+    if len(times) == 1:
+        return bs[0]
+    return float(np.trapezoid(bs, times) / (times[-1] - times[0]))
+
+
+def _brier_mid(y: Arr, p: Arr, times) -> float:
+    return brier_by_time(y, p, times)[len(times) // 2]
+
+
+def _c_index(y: Arr, p: Arr, times) -> float:
+    """Harrell's concordance: among pairs where one row's event was seen before the other's
+    time, the share where that row had the higher risk (risk = 1 - mean predicted survival)."""
+    t, e, p, _, _ = _surv(y, p, times)
+    risk = -p.mean(axis=1)
+    events = np.flatnonzero(e)
+    num = den = 0.0
+    for chunk in np.array_split(events, len(events) // 500 + 1):
+        comparable = t[chunk][:, None] < t[None, :]
+        diff = risk[chunk][:, None] - risk[None, :]
+        den += comparable.sum()
+        num += ((diff > 0) & comparable).sum() + 0.5 * ((diff == 0) & comparable).sum()
+    return float(num / den) if den else float("nan")
+
+
+def survival_calibration(y: Arr, p: Arr, times) -> list[dict]:
+    """Per time: mean predicted survival against the observed (Kaplan-Meier) survival."""
+    t, e, p, times, km = _surv(y, p, times)
+    observed = km(t, e, times)
+    return [
+        {"time": float(tau), "predicted": float(p[:, k].mean()), "observed": float(observed[k])}
+        for k, tau in enumerate(times)
+    ]
+
+
+def _km_gap(y: Arr, p: Arr, times) -> float:
+    rows = survival_calibration(y, p, times)
+    return float(np.mean([abs(r["predicted"] - r["observed"]) for r in rows]))
+
+
 REGRESSION = frozenset({ProblemType.REGRESSION})
+SURVIVAL = frozenset({ProblemType.SURVIVAL})
 QUANTILE = frozenset({ProblemType.QUANTILE})
 RANKING = frozenset({ProblemType.RANKING})
 BINARY = frozenset({ProblemType.BINARY})
@@ -557,6 +628,42 @@ METRICS: dict[str, Metric] = {
             "Top-minus-bottom spread: mean outcome of the top 20% by score minus the bottom 20%, "
             "within each group, averaged. In target units.",
             grouped=True,
+        ),
+        Metric(
+            "ibs",
+            _ibs,
+            False,
+            SURVIVAL,
+            "Integrated Brier score: squared gap between the predicted chance of no event yet and "
+            "what happened, averaged over the time grid, with censored rows reweighted. 0 = "
+            "perfect; about 0.25 = no better than a coin. Lower is better.",
+            needs_levels=True,
+        ),
+        Metric(
+            "c_index",
+            _c_index,
+            True,
+            SURVIVAL,
+            "Concordance (C-index): of pairs where one row's event came first, the share where "
+            "the model gave that row the higher risk. 0.5 = no skill, 1 = perfect ordering.",
+            needs_levels=True,
+        ),
+        Metric(
+            "brier_mid",
+            _brier_mid,
+            False,
+            SURVIVAL,
+            "Brier score at the middle time of the grid (censoring-weighted). Lower is better.",
+            needs_levels=True,
+        ),
+        Metric(
+            "km_gap",
+            _km_gap,
+            False,
+            SURVIVAL,
+            "Calibration gap: average distance between the mean predicted survival curve and the "
+            "observed (Kaplan-Meier) curve over the time grid. 0 = calibrated on average.",
+            needs_levels=True,
         ),
         Metric(
             "pinball",
@@ -797,6 +904,7 @@ PRIMARY = {
     ProblemType.QUANTILE: "pinball",
     ProblemType.ORDINAL: "rps",
     ProblemType.MULTILABEL: "log_loss_ml",
+    ProblemType.SURVIVAL: "ibs",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }

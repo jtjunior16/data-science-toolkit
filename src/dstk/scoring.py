@@ -27,6 +27,7 @@ from dstk.loaders import load_data
 from dstk.metrics import metrics_for, primary_metric, score, skill_vs_null
 from dstk.models import NULL_MODEL
 from dstk.models.quantile import level_column
+from dstk.models.survival import survival_column
 from dstk.sealed import TEST, TRAIN, SealedGuard, assign_split, open_test_set
 from dstk.store import RunStore
 
@@ -41,6 +42,12 @@ def saved_config(cfg: Config, run_id: str) -> Config:
 
 def _outputs(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
     pipe, classes, levels = bundle["pipeline"], bundle.get("classes"), bundle.get("levels")
+    times = bundle.get("times")
+    if times:  # survival: S(t) at each prediction time
+        s = np.asarray(pipe.predict(X), dtype=float)
+        return pd.DataFrame(
+            {survival_column(t): s[:, i] for i, t in enumerate(times)}, index=X.index
+        )
     labels = bundle.get("labels")
     if labels:  # multi-label: P(label = 1) per label, and the labels called on at 0.5
         proba = np.asarray(pipe.predict_proba(X), dtype=float)
@@ -140,7 +147,7 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
         if groups is not None:
             clusters = groups
         kw = {"samples": saved.run.bootstrap, "seed": saved.seed, "groups": groups}
-        levels = prep.levels
+        levels = prep.grid  # quantile levels or survival times
         scores = score(
             y, out, metrics_for(saved.task, levels), clusters, alpha=saved.run.alpha, **kw
         )
@@ -159,7 +166,7 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
             "scores": {k: vars(v) for k, v in scores.items()},
             "skill": vars(skill),
         }
-        if levels is not None:
+        if prep.levels is not None:
             result["quantile"] = R.quantile_summary(levels, y, out, clusters, saved.run.alpha, kw)
         sealed.record(result)
     return result
