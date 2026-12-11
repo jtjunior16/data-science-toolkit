@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** under construction. See [docs/roadmap.md](docs/roadmap.md) for the build order (one PR per step) and [STATUS.md](STATUS.md) for where things stand.
+> **Status:** usable for regression, binary and multiclass problems (steps 1-8 of 15). Ranking, quantile, ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-7)
+## Quickstart (works today: steps 1-8)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -208,6 +208,35 @@ To speed runs up, set `shap: off` while iterating, or lower `shap_rows` (rows ex
 The dashboard gains a **Features** page (screen, importance across runs) and an
 **Explainability** page (permutation importance, mean |SHAP|, dependence plots, and why one
 row got its prediction).
+
+### Ensembles, tuning, scoring and the sealed test (step 8)
+```yaml
+models:
+  - ridge
+  - {model: random_forest, name: rf}
+  - {model: ridge, name: ridge_tuned, tune: true}            # built-in grid, nested in folds
+  - {model: random_forest, name: rf_tuned, tune: {min_samples_leaf: [5, 20]}}
+  - {model: ensemble, name: avg, members: [ridge, rf]}       # equal-weighted average
+  - {model: ensemble, name: stacked, members: [ridge, rf, knn], method: stack}
+```
+- **Tuning** scores every grid combination on inner folds inside each outer fold, then refits
+  the best. A tuned run is one honest trial. Built-in grids are small and centred on the
+  defaults. On small data, fixed defaults usually do as well (see the diabetes note in
+  `docs/journal.md`).
+- **Stacking** learns non-negative weights that sum to 1 from the members' inner out-of-fold
+  predictions, again inside each outer fold.
+- **Bigger searches:** `examples/optuna_search.py` (the `tune` extra) saves every Optuna trial
+  as a run, so the luck hurdle counts the whole search.
+
+```bash
+uv run dstk score demo/diabetes.yaml <run> --data new.parquet --out preds.parquet
+uv run dstk test demo/diabetes.yaml <run> --yes --note "best cross-validated RMSE"
+```
+`dstk score` uses the run's saved model and config, builds features on the rows given (pass
+history with `--since` for lag features), and reports drift and unknown categories against
+the training rows. `dstk test` scores the sealed test set **once**. It refuses without
+`--yes`, refuses if the data changed since the run, and records the opening before any test
+label is read. The result appears on the dashboard's Integrity page.
 
 ```python
 from dstk import load_config, load_data, run_checks

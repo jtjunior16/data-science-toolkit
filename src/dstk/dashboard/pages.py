@@ -96,13 +96,17 @@ def detail(project: d.Project) -> None:
                     "params",
                     "preprocess_override",
                     "classification",
+                    "members",
+                    "ensemble_method",
+                    "chosen_final",
+                    "chosen_by_fold",
                     "seed",
                     "config_hash",
                     "data_hash",
                     "dstk_version",
                     "finished_at",
                 )
-                if k in meta
+                if meta.get(k) is not None
             }
         )
         st.write("Features:", ", ".join(meta["features"]))
@@ -372,6 +376,24 @@ def integrity(project: d.Project) -> None:
         chart(charts.trials_chart(trials, is_dark()), trials)
     else:
         st.info(NO_RUNS)
+
+    from dstk.scoring import sealed_test_result
+
+    result = sealed_test_result(project.cfg)
+    if result:
+        st.subheader("Sealed test result")
+        p = result["primary"]
+        s = result["scores"][p]
+        st.caption(
+            f"{result['model']} ({result['run']}), scored on {result['n_test']:,} test "
+            f"rows at {result['scored_at']}. This number is final."
+        )
+        c1, c2, c3 = st.columns(3)
+        c1.metric(f"Test {label(p)}", f"{s['value']:.4g}", help=tip(p))
+        c2.metric(f"Cross-validated {label(p)}", f"{result['cv_value']:.4g}", help=tip("oof"))
+        tile(c3, "skill_z", result["skill"]["z"], "{:.2f}")
+        scores = pd.DataFrame([{"metric": k, **v} for k, v in result["scores"].items()])
+        table(scores, {"metric": "Which metric (see the Glossary page)."}, width="stretch")
 
     st.subheader("Reproduction checks")
     checks = d.checks(project)

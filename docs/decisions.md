@@ -1,6 +1,26 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Tuning and stacking are nested inside folds; a tuned run is one trial
+Asked: How do tuning and stacked ensembles stay honest?
+Chose: `tune` (built-in grid or your own) scores every combination on inner folds of the rows being fitted (time-aware when the outer validation is) and refits the best. In cross-validation that happens inside each outer fold. Stacked ensembles learn convex weights (>= 0, summing to 1) from the members' inner out-of-fold predictions, also inside each outer fold. Per-fold choices and the final choice are saved in the run's metadata. Built-in grids are small (at most 9 combinations) and centred on the conservative defaults.
+Why: Nested validation gives an unbiased estimate of the whole tune-then-fit procedure, so a tuned run counts as one trial. Convex weights can't give a member a negative weight or overfit with unbounded coefficients.
+
+## 2026-12-11: A large search records every trial as a run
+Asked: How does a project run a bigger search (Optuna) without fooling itself?
+Chose: The worked example (`examples/optuna_search.py`) saves every Optuna trial with `run_one` (no SHAP or saved model, to keep it light), so each trial enters the trials ledger and the luck hurdle rises with the size of the search.
+Why: "Every scored run counts as a trial." A search that reports only its winner hides how many tries it took to get there.
+
+## 2026-12-11: The sealed test needs --yes and unchanged data; scoring uses the run's own config
+Asked: How are saved models used on new data and on the sealed test set?
+Chose: `dstk score` and `dstk test` load the run's saved config, so a later config edit can't change what a saved model means. `dstk test` refuses without `--yes`, refuses when the data hash differs from the run's (checked before opening), opens the test set through the run-once guard, and scores it against the null model fitted on the same train rows.
+Why: Opening the test set can't be undone, so the command makes that explicit. A model scored on data it wasn't built from would make the one-time test meaningless.
+
+## 2026-12-11: YAML on / off are accepted where the config expects them
+Asked: Why did `shap: off` fail?
+Chose: `explain.shap` turns YAML booleans into "on" / "off" before validation.
+Why: YAML 1.1 (PyYAML) reads a bare `off` as false, so the setting as documented in the README failed. Found while trying the step 8 demo.
+
 ## 2026-12-11: SHAP values are in the prediction's units, from the saved model
 Asked: Which SHAP method, in which units, on which model?
 Chose: SHAP explains the model refitted on all training rows, for a sample of training rows (default 100, against 50 background rows). Tree regressors use exact tree SHAP. scikit-learn random forest and extra trees classifiers use exact tree SHAP in probability units, accepted only if the values add up to the predicted probabilities (within 0.01). Every other model uses SHAP's model-agnostic permutation method on the prediction itself. Units are always target units (regression) or probability (classification). Derived columns are summed back to the original feature.
