@@ -2,7 +2,7 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
-- Step 8: tuning and ensembles (`dstk.combine`: nested tuning, mean and stacked ensembles), scoring new data and the sealed test (`dstk.scoring`, `dstk score`, `dstk test --yes`), the Optuna example, and the sealed test result on the Integrity page. The toolkit is now usable for real regression, binary and multiclass projects. 316 tests.
+- Step 8: tuning and ensembles (`dstk.combine`: nested tuning, mean and stacked ensembles), scoring new data and the sealed test (`dstk.scoring`, `dstk score`, `dstk test --yes`), the Optuna example, and the sealed test result on the Integrity page. The toolkit is now usable for real regression, binary and multiclass projects. 311 tests.
 - Diabetes, 5-fold RMSE: ridge 53.46, tuned ridge 53.60, random forest 55.88, tuned random forest 56.02, mean ensemble 53.58, stacked (ridge, rf, knn) 53.17. Tuned ridge chose alpha 0.1 in one fold and 10 in the next: on 354 rows, inner tuning is noise, and the fixed defaults do as well. This supports the "fixed, conservative settings" rule.
 - Sealed test on the scratch diabetes demo: stacked RMSE 58.0 [49.1, 66.0] against 53.2 cross-validated, inside the interval.
 - pytest collected `dstk.scoring.test_result` as a test; renamed it `sealed_test_result`. Library functions must not start with `test`.
