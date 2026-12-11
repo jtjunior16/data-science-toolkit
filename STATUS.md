@@ -10,10 +10,10 @@ Steps 1-9 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary, 
 - Step 9: ranking (IC, Newey-West t, hit rate, NDCG, spread), ranking within dates or groups, rank-transformed training target, ranking demo and charts.
 
 ## Next steps
-1. Merge PR #9 (step 9) once reviewed.
-2. Step 10: quantile regression (prediction intervals: pinball loss, interval coverage) on the diabetes demo.
-3. Steps 11-15: ordinal and multi-label, survival, forecasting, unsupervised, then the project template CLI and docs.
+1. Step 10: quantile regression (prediction intervals: pinball loss, interval coverage) on the diabetes demo.
+2. Steps 11-15: ordinal and multi-label, survival, forecasting, unsupervised, then the project template CLI and docs.
 
 ## Open questions
 - Licence is MIT (docs/decisions.md); change it before others depend on the toolkit if you prefer another.
 - The palette validator (Node.js) was not run on this machine; the colours are the documented, pre-validated reference values.
+- Test tracking (asked, not yet decided): record each pytest run's duration and pass/fail counts with a small pytest hook, and add a "Bugs found" note per step to the journal (bugs caught by tests vs by manual demo runs). Proposed as its own PR before or alongside step 10; awaiting the user's go-ahead.
