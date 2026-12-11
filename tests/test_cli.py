@@ -37,3 +37,54 @@ def test_version(capsys):
     with pytest.raises(SystemExit):
         main(["--version"])
     assert capsys.readouterr().out.startswith("dstk ")
+
+
+FEATURES = """
+features:
+  modules: [feats.py]
+  build:
+    mom: {fn: momentum, params: {k: [1, 4]}}
+  transforms:
+    - {column: x3, ops: [ffill, log, mean_4]}
+    - {column: x1, ops: [rank], by: date}
+"""
+FEATS = """
+from dstk.features import feature
+
+@feature()
+def momentum(df, ctx, col="x1", k=1):
+    return df[col] - ctx.groupby(df[col]).shift(k)
+
+@feature()
+def peek(df, ctx):
+    return ctx.groupby(df["x1"]).shift(-1)
+"""
+
+
+def test_features_builds_and_passes_leakage_test(tmp_path, capsys):
+    import pandas as pd
+
+    data = tmp_path / "panel.parquet"
+    assert main(["demo", "panel", str(data)]) == 0
+    cfg = data.with_suffix(".yaml")
+    cfg.write_text(cfg.read_text() + FEATURES)
+    (tmp_path / "feats.py").write_text(FEATS)
+    out = tmp_path / "built.parquet"
+    assert main(["features", str(cfg), "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "4 feature(s) built" in text and "LEAK" not in text
+    assert {"mom_1", "mom_4", "x3_ffill_log_mean_4", "x1_rank_by_date"} <= set(
+        pd.read_parquet(out).columns
+    )
+
+
+def test_features_exits_1_on_a_leak(tmp_path, capsys):
+    data = tmp_path / "panel.parquet"
+    main(["demo", "panel", str(data)])
+    cfg = data.with_suffix(".yaml")
+    cfg.write_text(
+        cfg.read_text() + "features:\n  modules: [feats.py]\n  build:\n    p: {fn: peek}\n"
+    )
+    (tmp_path / "feats.py").write_text(FEATS.replace("def momentum", "def momentum2"))
+    assert main(["features", str(cfg)]) == 1
+    assert "LEAK p" in capsys.readouterr().out
