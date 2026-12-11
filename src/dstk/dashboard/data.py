@@ -151,7 +151,8 @@ def metric_over_time(oof: pd.DataFrame, time_col: str | None, metric: str) -> pd
     rows = []
     for t, g in oof.groupby(time_col):
         p = g[p_cols].to_numpy() if p_cols else g["pred"].to_numpy()
-        rows.append({time_col: t, metric: m.fn(g["y"].to_numpy(), p), "count": len(g)})
+        groups = g[time_col].to_numpy() if m.grouped else None
+        rows.append({time_col: t, metric: m(g["y"].to_numpy(), p, groups), "count": len(g)})
     return pd.DataFrame(rows)
 
 
@@ -196,12 +197,19 @@ def paired_difference(
     m = METRICS[metric]
     time_col = project.cfg.dataset.time
     clusters = merged[time_col].to_numpy() if time_col and time_col in merged else None
+    rank_col = project.cfg.rank_column()
+    g = merged[rank_col].to_numpy() if rank_col and rank_col in merged else None
+    if g is not None:
+        clusters = g
     from dstk.metrics import _boot_index  # same resampling scheme as the run scores
 
-    diff = m.fn(y, pa) - m.fn(y, pb)
+    def gi(i):
+        return None if g is None else g[i]
+
+    diff = m(y, pa, g) - m(y, pb, g)
     boot = np.array(
         [
-            m.fn(y[i], pa[i]) - m.fn(y[i], pb[i])
+            m(y[i], pa[i], gi(i)) - m(y[i], pb[i], gi(i))
             for i in _boot_index(clusters, len(y), samples, seed)
         ]
     )
@@ -335,3 +343,21 @@ def row_contributions(
         )
         head = pd.concat([head, other], ignore_index=True)
     return head.reset_index(drop=True)
+
+
+# --- ranking ------------------------------------------------------------------------------------
+def ic_by_group(oof: pd.DataFrame, group_col: str) -> pd.DataFrame:
+    """IC of each group (date or query), in group order."""
+    from dstk.metrics import ic_series
+
+    s = ic_series(oof["y"].to_numpy(), oof["pred"].to_numpy(), oof[group_col].to_numpy())
+    return s.rename("ic").rename_axis(group_col).reset_index()
+
+
+def bucket_means(oof: pd.DataFrame, group_col: str, n: int = 5) -> pd.DataFrame:
+    """Mean outcome by score bucket within each group (1 = lowest scores), over all groups."""
+    df = oof[[group_col, "y", "pred"]].copy()
+    pct = df.groupby(group_col)["pred"].rank(pct=True, method="first")
+    df["bucket"] = np.minimum((pct * n).apply(np.ceil).astype(int), n).clip(lower=1)
+    out = df.groupby("bucket")["y"].agg(mean_outcome="mean", count="size").reset_index()
+    return out

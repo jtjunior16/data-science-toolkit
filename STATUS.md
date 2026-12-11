@@ -2,19 +2,17 @@
 _Last saved: 2026-12-11 · Updated in every PR and by /project-format-toolkit:save-state._
 
 ## Where things stand
-Steps 1-8 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary and multiclass projects**: config, checks, point-in-time features, honest validation, 17+ model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
-- Step 1: the `dstk` package, YAML config schema for all 12 problem types, loaders, data checks, `dstk check` / `dstk demo`.
-- Step 2: point-in-time features with a leakage test for each (`dstk features`), fitted preprocessing for use inside folds.
-- Step 3: cross-validation (random, stratified, group, walk-forward with purge/embargo, backtest, nested), the sealed test set with a run-once guard, `dstk folds`.
-- Step 4: model registry, metrics with bootstrap intervals, skill against the null model and the luck hurdle, experiment store, `dstk run` / `dstk runs` / `--reproduce`.
-- Step 5: binary and multiclass classification, class weights, resampling and calibration.
-- Step 6: the dashboard: Leaderboard, Model detail, Compare, Integrity, Glossary.
-- Step 7: permutation importance and SHAP with every run, feature screening, in-fold selection, Features and Explainability pages.
-- Step 8: nested tuning (built-in grids), mean and stacked ensembles, `dstk score`, `dstk test --yes`, the Optuna example.
+Steps 1-9 of 15 done (`docs/roadmap.md`). **Usable for real regression, binary, multiclass and ranking projects**: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
+- Steps 1-3: package, config, loaders, data checks; point-in-time features with leakage tests; validation (walk-forward with purge/embargo and more) and the sealed test set.
+- Steps 4-5: models, metrics with bootstrap intervals, skill against the null model, the luck hurdle, the experiment store; classification with imbalance handling and calibration.
+- Steps 6-7: the dashboard (Leaderboard, Model detail, Compare, Features, Explainability, Integrity, Glossary); permutation importance, SHAP, feature screening, in-fold selection.
+- Step 8: nested tuning, mean and stacked ensembles, `dstk score`, `dstk test --yes`, the Optuna example.
+- Step 9: ranking (IC, Newey-West t, hit rate, NDCG, spread), ranking within dates or groups, rank-transformed training target, ranking demo and charts.
 
 ## Next steps
-1. Step 9: ranking (IC with Newey-West t-stat, NDCG, top-minus-bottom spread) on a synthetic grouped panel.
-2. Steps 10-14: quantile, ordinal and multi-label, survival, forecasting, unsupervised. Step 15: project template CLI (`data-science-toolkit new`), docs, README screenshots.
+1. Merge PR #9 (step 9) once reviewed.
+2. Step 10: quantile regression (prediction intervals: pinball loss, interval coverage) on the diabetes demo.
+3. Steps 11-15: ordinal and multi-label, survival, forecasting, unsupervised, then the project template CLI and docs.
 
 ## Open questions
 - Licence is MIT (docs/decisions.md); change it before others depend on the toolkit if you prefer another.

@@ -14,7 +14,13 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from dstk.dashboard import charts  # noqa: E402
 from dstk.dashboard import data as d  # noqa: E402
-from dstk.demo import BUNDLED, bundled_config, make_panel  # noqa: E402
+from dstk.demo import (  # noqa: E402
+    BUNDLED,
+    bundled_config,
+    make_panel,
+    make_ranking_panel,
+    ranking_config,
+)
 from dstk.glossary import TERMS, missing, tip  # noqa: E402
 from dstk.metrics import METRICS  # noqa: E402
 from dstk.run import reproduce, run_models  # noqa: E402
@@ -64,6 +70,12 @@ def projects(tmp_path_factory):
         "validation": {"period": "quarter"},
     }
     out["panel"] = _project(base / "panel", panel, make_panel(), ["mean", "ridge"])
+    out["ranking"] = _project(
+        base / "ranking",
+        ranking_config("data.parquet"),
+        make_ranking_panel(n_entities=30, n_dates=40),
+        ["mean", "ridge"],
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -91,7 +103,7 @@ def _page_script():
 
 
 @pytest.mark.parametrize("page", PAGES)
-@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel"])
+@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel", "ranking"])
 def test_every_page_renders(projects, monkeypatch, name, page):
     monkeypatch.setenv("DSTK_CONFIG", str(projects[name]))
     monkeypatch.setenv("DSTK_PAGE", page)
@@ -141,9 +153,12 @@ def _shown_columns(project: d.Project) -> set[str]:
     det = d.run_detail(project, runs[1])
     shown |= set(d.scores_table(det.metrics).columns) | set(det.metrics["scores"])
     shown |= set(d.fold_scores(det.metrics).columns) | set(det.folds.columns)
-    if project.task.value == "regression":
+    if project.task.value in ("regression", "ranking"):
         shown |= set(d.residuals(det.oof).columns)
-    else:
+    if project.task.value == "ranking":
+        col = project.cfg.rank_column()
+        shown |= set(d.ic_by_group(det.oof, col).columns) | set(d.bucket_means(det.oof, col))
+    elif project.task.value != "regression":
         shown |= set(pd.DataFrame(det.metrics["reliability"]).columns)
         if project.task.value == "binary":
             shown |= set(d.roc_points(det.oof).columns) | {"row_id", "y_label", "pred"}
@@ -170,7 +185,7 @@ def _shown_columns(project: d.Project) -> set[str]:
     return shown - {project.cfg.dataset.time}  # the dataset's own time column
 
 
-@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel"])
+@pytest.mark.parametrize("name", ["diabetes", "breast_cancer", "wine", "panel", "ranking"])
 def test_every_shown_term_is_defined(projects, name):
     project = d.Project.load(projects[name])
     assert missing(_shown_columns(project)) == []

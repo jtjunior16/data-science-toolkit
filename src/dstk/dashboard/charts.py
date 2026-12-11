@@ -673,3 +673,50 @@ def contributions_chart(rows: pd.DataFrame, base: float, prediction: float, unit
     fig.update_layout(bargap=0.25)
     title = f"This row: average {base:.3g} + contributions = prediction {prediction:.3g}"
     return _layout(fig, title, p, f"Contribution ({units})", height=max(260, 26 * len(d) + 130))
+
+
+# --- ranking ------------------------------------------------------------------------------------
+def ic_chart(df: pd.DataFrame, group_col: str, dark=False):
+    """IC of every group: blue above zero, red below."""
+    p = palette(dark)
+    colors = [p["positive"] if v >= 0 else p["negative"] for v in df["ic"].fillna(0)]
+    fig = go.Figure(
+        go.Bar(
+            x=df[group_col],
+            y=df["ic"],
+            marker={"color": colors},
+            hovertemplate=f"%{{x}}<br>{label('ic')} %{{y:.3f}}<extra></extra>",
+        )
+    )
+    mean = float(df["ic"].mean())
+    fig.add_hline(y=mean, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    fig.update_layout(bargap=0.15)
+    title = f"{label('ic')} in each {label(group_col).lower()} (dotted line: mean {mean:.3f})"
+    return _layout(fig, title, p, label(group_col), label("ic"))
+
+
+def bucket_chart(df: pd.DataFrame, dark=False):
+    """Mean outcome by score bucket: rising bars mean the ranking sorts outcomes."""
+    p = palette(dark)
+    n = int(df["bucket"].max())
+    ramp = p["ramp"][1:]
+    colors = [ramp[min(int(i * (len(ramp) - 1) / max(n - 1, 1)), len(ramp) - 1)] for i in range(n)]
+    fig = go.Figure(
+        go.Bar(
+            x=df["bucket"].astype(str),
+            y=df["mean_outcome"],
+            marker={"color": colors},
+            customdata=df["count"],
+            hovertemplate=(
+                "Bucket %{x}<br>Mean outcome %{y:.4g}<br>Rows %{customdata}<extra></extra>"
+            ),
+        )
+    )
+    fig.update_layout(bargap=0.25)
+    return _layout(
+        fig,
+        f"Mean outcome by score bucket within each group (1 = lowest of {n})",
+        p,
+        "Score bucket",
+        "Mean outcome",
+    )

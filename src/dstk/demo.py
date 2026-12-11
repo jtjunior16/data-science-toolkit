@@ -178,3 +178,54 @@ def bundled_config(name: str, path: str) -> dict:
 
 
 BUNDLED = {"diabetes": make_diabetes, "breast_cancer": make_breast_cancer, "wine": make_wine}
+
+
+def make_ranking_panel(n_entities: int = 50, n_dates: int = 80, seed: int = 0) -> pd.DataFrame:
+    """A ranking panel: many entities per date, ranked within each date (like stock selection).
+
+    Features: `signal` (informative), `weak` (a little), `noise`, `sector` (categorical). The
+    outcome is heavy-tailed (like returns): a small cross-sectional effect of the features
+    plus a big date-wide shock that ranking ignores. The last fifth of dates is the test set.
+    """
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2022-01-03", periods=n_dates, freq="W-MON")
+    sectors = rng.choice(["a", "b", "c", "d"], size=n_entities)
+    rows = []
+    for d in dates:
+        signal = rng.normal(size=n_entities)
+        weak = rng.normal(size=n_entities)
+        shock = rng.normal(scale=2.0)  # same for everyone on the date
+        outcome = 0.3 * signal + 0.1 * weak + rng.standard_t(4, size=n_entities) + shock
+        rows.append(
+            pd.DataFrame(
+                {
+                    "date": d,
+                    "entity": [f"e{i:03d}" for i in range(n_entities)],
+                    "sector": sectors,
+                    "signal": signal,
+                    "weak": weak,
+                    "noise": rng.normal(size=n_entities),
+                    "outcome": outcome,
+                }
+            )
+        )
+    df = pd.concat(rows, ignore_index=True)
+    df.insert(0, "id", np.arange(len(df)))
+    cutoff = df["date"].quantile(0.8)
+    df["split"] = np.where(df["date"] >= cutoff, "test", "train")
+    return df
+
+
+def ranking_config(path: str) -> dict:
+    return {
+        "project": {"name": "demo-ranking"},
+        "task": "ranking",
+        "data": {"path": path},
+        "dataset": {
+            "row_id": "id",
+            "time": "date",
+            "group": "entity",
+            "target": "outcome",
+            "split": "split",
+        },
+    }

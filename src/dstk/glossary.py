@@ -240,6 +240,14 @@ _FEATURES = {
 }
 
 _CHART = {
+    "bucket": Term(
+        "Score bucket",
+        "Rows split by their score within each group into equal buckets: 1 = lowest scores.",
+        group="chart",
+    ),
+    "mean_outcome": Term(
+        "Mean outcome", "Average target of the rows in the bucket.", group="chart"
+    ),
     "row_id": Term("Row id", "The row's id column from the dataset contract.", group="chart"),
     "y_label": Term("Actual label", "The row's true class, as written in the data.", group="chart"),
     "pred_label": Term(
@@ -316,6 +324,11 @@ _METRIC_LABELS = {
     "log_loss_mc": "Log loss",
     "accuracy": "Accuracy",
     "f1_macro": "Macro F1",
+    "ic": "IC",
+    "ic_t": "IC t-stat (Newey-West)",
+    "ic_hit": "IC hit rate",
+    "ndcg": "NDCG@10",
+    "spread": "Top-minus-bottom spread",
     "roc_auc_ovr": "ROC AUC (one-vs-rest)",
     "brier_mc": "Brier",
     "ece_mc": "Calibration error",
