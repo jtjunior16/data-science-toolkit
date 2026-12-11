@@ -8,7 +8,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from dstk.config import Config, load_config
+from dstk.config import Config, ModelEntry, load_config
 from dstk.demo import diabetes_config, make_diabetes, make_panel
 from dstk.run import prepare, reproduce, run_models, select_models
 from dstk.sealed import TRAIN
@@ -281,3 +281,47 @@ def test_selection_happens_inside_folds(tmp_path):
     bundle = RunStore.for_config(cfg).load_model(r.run_id)
     assert len(bundle["pipeline"].named_steps["select"].selected_) == 3
     assert r.metrics["scores"]["rmse"]["value"] < 65
+
+
+# --- ranking -------------------------------------------------------------------------------------
+from dstk.demo import make_ranking_panel, ranking_config  # noqa: E402
+
+
+@pytest.fixture
+def ranking(tmp_path):
+    raw = ranking_config("data.parquet") | {"explain": {"shap": "off", "repeats": 1}}
+    return project(tmp_path, raw, make_ranking_panel(n_entities=30, n_dates=50))
+
+
+def test_ranking_run(ranking):
+    prep = prepare(ranking)
+    assert (prep.rank_groups == prep.df["date"].to_numpy()).all()
+    assert prep.train_y.min() > 0 and prep.train_y.max() == 1  # within-date percentiles
+    mean, ridge = run_models(ranking, ["mean", "ridge"])
+    assert ridge.metrics["primary"] == "ic"
+    assert set(ridge.metrics["scores"]) == {"ic", "ic_t", "ic_hit", "ndcg", "spread"}
+    assert ridge.metrics["scores"]["ic"]["value"] > 0.15
+    assert mean.metrics["scores"]["ic"]["value"] == 0  # constant scores: no information
+    assert ridge.metrics["skill"]["null_value"] == 0 and ridge.metrics["skill"]["z"] > 3
+    assert ridge.metrics["bootstrap"]["clusters"] == "date"
+    board = RunStore.for_config(ranking).leaderboard()
+    assert board["model"].iloc[0] == "ridge"  # higher IC first
+    perm = RunStore.for_config(ranking).explanation(ridge.run_id, "permutation")
+    assert perm["feature"].iloc[0] == "signal"
+
+
+def test_ranking_raw_target_and_ensembles(ranking):
+    ranking.ranking.train_target = "raw"
+    assert prepare(ranking).train_y is None
+    ranking.models = [
+        ModelEntry(model="ridge"),
+        ModelEntry(model="knn"),
+        ModelEntry(model="ensemble", name="stack", members=["ridge", "knn"], method="stack"),
+    ]
+    *_, stack = run_models(ranking)
+    assert sum(stack.meta["chosen_final"]["weights"].values()) == pytest.approx(1)
+
+
+def test_ranking_within_must_exist():
+    with pytest.raises(ValidationError, match="ranking.within: group needs dataset.group"):
+        make_cfg("ranking", dataset={"group": None}, ranking={"within": "group"})

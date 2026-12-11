@@ -64,6 +64,8 @@ class Prepared:
     clusters: np.ndarray | None = None  # bootstrap clusters (dates, else groups)
     classes: list | None = None  # classification: labels in code order (binary: positive last)
     codes: np.ndarray | None = None  # classification: class code per row (NaN = no target)
+    rank_groups: np.ndarray | None = None  # ranking: the group (date or query) per row
+    train_y: np.ndarray | None = None  # ranking with train_target: rank: what models learn
     null_oof: pd.DataFrame | None = field(default=None, repr=False)
 
 
@@ -88,9 +90,17 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     if cfg.task.classification:
         classes = class_order(cfg, built.loc[(labels == TRAIN).to_numpy(), target])
         codes = encode(built[target], classes)
-    return Prepared(
+    prep = Prepared(
         cfg, built, features, labels, folds, target, data_hash, clusters, classes, codes
     )
+    rank_col = cfg.rank_column()
+    if rank_col:
+        prep.rank_groups = built[rank_col].to_numpy()
+        prep.clusters = prep.rank_groups  # resample whole groups
+        if cfg.ranking.train_target == "rank":
+            # each row's percentile within its own group: same-group rows only, point in time
+            prep.train_y = built[target].groupby(built[rank_col]).rank(pct=True).to_numpy()
+    return prep
 
 
 def _sortable(v):
@@ -190,7 +200,8 @@ def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipelin
         tuned, _ = tune(prep, entry, rows)
         entry = entry.model_copy(update={"params": {**entry.params, **tuned}, "tune": False})
     pipe = make_pipeline(prep, entry)
-    pipe.fit(prep.df.iloc[rows][prep.features], _y(prep, rows))
+    y = prep.train_y[rows] if prep.train_y is not None else _y(prep, rows)
+    pipe.fit(prep.df.iloc[rows][prep.features], y)
     if tuned is not None:
         pipe.dstk_tuned_ = tuned  # what the inner search chose, for the run's metadata
     return pipe
@@ -214,7 +225,7 @@ def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
     return full
 
 
-def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray):
+def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray, groups: np.ndarray | None = None):
     """X -> the primary metric as a loss (higher = worse), for permutation importance."""
     m = primary_metric(prep.cfg.task, prep.cfg.run.metric)
     sign = -1.0 if m.greater_is_better else 1.0
@@ -223,7 +234,7 @@ def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray):
         out = predict(prep, model, X)
         if prep.classes is not None and len(prep.classes) == 2:
             out = out[:, 1]
-        return sign * m.fn(y, out)
+        return sign * m(y, out, groups)
 
     return loss
 
@@ -265,7 +276,8 @@ def cross_validate(
         part["_pos"] = va
         parts.append(part)
         if importance:
-            loss = _loss_fn(prep, model, _y(prep, va))
+            g = prep.rank_groups[va] if prep.rank_groups is not None else None
+            loss = _loss_fn(prep, model, _y(prep, va), g)
             drops = permutation_drop(loss, X_va[prep.features], prep.features, ex.repeats, rng)
             perm += [{"fold": fold.name, "feature": f, "importance": v} for f, v in drops.items()]
     oof = pd.concat(parts, ignore_index=True)
@@ -284,16 +296,21 @@ def _p(prep: Prepared, frame: pd.DataFrame) -> np.ndarray:
     return frame[cols[0]].to_numpy() if len(cols) == 1 else frame[cols].to_numpy()
 
 
+def _rank_groups(prep: Prepared, frame: pd.DataFrame) -> np.ndarray | None:
+    return prep.rank_groups[frame["_pos"].to_numpy()] if prep.rank_groups is not None else None
+
+
 def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     cfg = prep.cfg
     metrics = metrics_for(cfg.task)
     primary = primary_metric(cfg.task, cfg.run.metric)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
     y, p = oof["y"].to_numpy(), _p(prep, oof)
-    kw = {"samples": cfg.run.bootstrap, "seed": cfg.seed}
+    groups = _rank_groups(prep, oof)
+    kw = {"samples": cfg.run.bootstrap, "seed": cfg.seed, "groups": groups}
     pooled = score(y, p, metrics, clusters, alpha=cfg.run.alpha, **kw)
     by_fold = {
-        name: {m.name: m.fn(g["y"].to_numpy(), _p(prep, g)) for m in metrics}
+        name: {m.name: m(g["y"].to_numpy(), _p(prep, g), _rank_groups(prep, g)) for m in metrics}
         for name, g in oof.groupby("fold", sort=False)
     }
     keys = ["_pos", "fold"]  # backtest folds can share rows, so match on both

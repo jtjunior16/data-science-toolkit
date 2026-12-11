@@ -56,6 +56,7 @@ from dstk.models.baselines import (
 from dstk.problem import ProblemType
 
 REG = ProblemType.REGRESSION
+RANK = ProblemType.RANKING  # pointwise: every regressor scores rows, metrics rank them
 BIN = ProblemType.BINARY
 MULTI = ProblemType.MULTICLASS
 CLF = (BIN, MULTI)
@@ -96,8 +97,9 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     REG: ["mean", "single_feature", "composite", "ridge", "random_forest", "hist_gb"],
     BIN: ["majority", "single_feature", "composite", "logistic", "random_forest", "hist_gb"],
     MULTI: ["majority", "single_feature", "logistic", "random_forest", "hist_gb"],
+    RANK: ["mean", "single_feature", "composite", "ridge", "random_forest", "hist_gb"],
 }
-NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority"}
+NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority", RANK: "mean"}
 
 
 def register(model: ModelDef) -> ModelDef:
@@ -128,7 +130,7 @@ def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=N
     """Register a model. reg / clf: (builder, defaults) for regression / classification."""
     specs = {}
     if reg:
-        specs[REG] = Spec(*reg)
+        specs[REG] = specs[RANK] = Spec(*reg)
     if clf:
         for t in clf_tasks:
             specs[t] = Spec(*clf)
@@ -370,7 +372,7 @@ register(
         "ensemble",
         "Combines other models' predictions: an equal-weighted average (method: mean) or "
         "weights learned on out-of-fold predictions inside each fold (method: stack).",
-        {t: Spec(_not_direct) for t in (REG, BIN, MULTI)},
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK)},
     )
 )
 

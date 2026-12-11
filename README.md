@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary and multiclass problems (steps 1-8 of 15). Ranking, quantile, ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for regression, binary, multiclass and ranking problems (steps 1-9 of 15). Quantile, ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-8)
+## Quickstart (works today: steps 1-9)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -237,6 +237,22 @@ history with `--since` for lag features), and reports drift and unknown categori
 the training rows. `dstk test` scores the sealed test set **once**. It refuses without
 `--yes`, refuses if the data changed since the run, and records the opening before any test
 label is read. The result appears on the dashboard's Integrity page.
+
+### Ranking (step 9)
+```bash
+uv run dstk demo ranking demo/ranking.parquet   # 50 entities x 80 dates, ranked within date
+uv run dstk run demo/ranking.yaml
+```
+```yaml
+task: ranking
+ranking:
+  within: auto        # time (cross-sectional, e.g. each date) or group (e.g. each query)
+  train_target: rank  # train on the target's percentile within each group (default), or raw
+```
+Every regression model works as a pointwise ranker. Metrics: IC (mean within-group Spearman,
+primary), IC t-stat with a Newey-West standard error, IC hit rate, NDCG@10 and the
+top-minus-bottom 20% spread. The bootstrap resamples whole groups. Model detail adds IC by
+date and mean outcome by score bucket.
 
 ```python
 from dstk import load_config, load_data, run_checks

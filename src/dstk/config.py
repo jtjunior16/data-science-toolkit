@@ -304,6 +304,14 @@ class ClassificationConfig(_Strict):
     calibrate: Literal["none", "sigmoid", "isotonic"] = "none"
 
 
+class RankingConfig(_Strict):
+    """Ranking tasks: what rows are ranked within, and how models are trained."""
+
+    within: Literal["auto", "time", "group"] = "auto"  # auto: the time column, else the group
+    train_target: Literal["rank", "raw"] = "rank"  # rank: train on the target's percentile
+    # within each group (drops group-wide shocks and tails); scoring always uses the raw target
+
+
 class ModelEntry(_Strict):
     """One model to run: a registered model, its settings and an optional preprocess override."""
 
@@ -379,6 +387,7 @@ class Config(_Strict):
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
     classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
+    ranking: RankingConfig = Field(default_factory=RankingConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     explain: ExplainConfig = Field(default_factory=ExplainConfig)
@@ -411,6 +420,9 @@ class Config(_Strict):
             raise ValueError("a forecast task needs dataset.time")
         if task is ProblemType.RANKING and not (d.group or d.time):
             raise ValueError("a ranking task needs dataset.group or dataset.time to rank within")
+        within = self.ranking.within
+        if task is ProblemType.RANKING and within != "auto" and not getattr(d, within):
+            raise ValueError(f"ranking.within: {within} needs dataset.{within}")
         overlap = set(d.features or []) & set(d.role_columns)
         if overlap:
             raise ValueError(f"columns can't be both features and roles: {sorted(overlap)}")
@@ -426,6 +438,15 @@ class Config(_Strict):
         if self.preprocess.categorical.encode == "target" and not task.supervised:
             raise ValueError("target encoding needs a target; this task is unsupervised")
         return self
+
+    def rank_column(self) -> str | None:
+        """The column a ranking task ranks within (None for other tasks)."""
+        if self.task is not ProblemType.RANKING:
+            return None
+        within = self.ranking.within
+        if within == "auto":
+            within = "time" if self.dataset.time else "group"
+        return getattr(self.dataset, within)
 
     def resolve(self, path: str) -> Path:
         """A path from the config, relative to the config file's folder."""

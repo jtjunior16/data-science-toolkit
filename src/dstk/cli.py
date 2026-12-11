@@ -306,12 +306,21 @@ def cmd_screen(args: argparse.Namespace) -> int:
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
-    from dstk.demo import bundled_config, demo_config, make_panel, make_tabular
+    from dstk.demo import (
+        bundled_config,
+        demo_config,
+        make_panel,
+        make_ranking_panel,
+        make_tabular,
+        ranking_config,
+    )
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.task == "panel":
         df = make_panel(seed=args.seed)
+    elif args.task == "ranking":
+        df = make_ranking_panel(seed=args.seed)
     elif args.task in BUNDLED:
         df = BUNDLED[args.task]()
     else:
@@ -323,6 +332,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     cfg_path = out.with_suffix(".yaml")
     if args.task == "panel":
         cfg = demo_config("regression", out.name, name="demo-panel")
+    elif args.task == "ranking":
+        cfg = ranking_config(out.name)
     elif args.task in BUNDLED:
         cfg = bundled_config(args.task, out.name)
     else:
@@ -396,9 +407,9 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument(
         "task",
-        choices=["regression", "binary", "multiclass", "panel", *BUNDLED],
-        help="synthetic (regression, binary, multiclass, panel) or a bundled scikit-learn "
-        "dataset (diabetes, breast_cancer, wine)",
+        choices=["regression", "binary", "multiclass", "panel", "ranking", *BUNDLED],
+        help="synthetic (regression, binary, multiclass, panel, ranking) or a bundled "
+        "scikit-learn dataset (diabetes, breast_cancer, wine)",
     )
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)

@@ -121,7 +121,10 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
             out, null_out = out[:, 1], null_out[:, 1]
         t = saved.dataset.time or saved.dataset.group
         clusters = prep.df[t].iloc[rows].to_numpy() if t else None
-        kw = {"samples": saved.run.bootstrap, "seed": saved.seed}
+        groups = prep.rank_groups[rows] if prep.rank_groups is not None else None
+        if groups is not None:
+            clusters = groups
+        kw = {"samples": saved.run.bootstrap, "seed": saved.seed, "groups": groups}
         scores = score(y, out, metrics_for(saved.task), clusters, alpha=saved.run.alpha, **kw)
         primary = primary_metric(saved.task, saved.run.metric)
         skill = skill_vs_null(y, out, null_out, primary, clusters, **kw)

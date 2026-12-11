@@ -37,20 +37,20 @@ def inner_folds(prep, rows: np.ndarray) -> list[Fold]:
     return folds
 
 
-def _loss(prep, y: np.ndarray, out: np.ndarray) -> float:
+def _loss(prep, y: np.ndarray, out: np.ndarray, groups: np.ndarray | None = None) -> float:
     """The primary metric as a loss (lower = better) for predictions from run.predict."""
     m = primary_metric(prep.cfg.task, prep.cfg.run.metric)
     if prep.classes is not None and len(prep.classes) == 2:
         out = out[:, 1]
-    value = m.fn(y, out)
+    value = m(y, out, groups)
     return -value if m.greater_is_better else value
 
 
 def _inner_outputs(prep, entry: ModelEntry, rows: np.ndarray, folds: list[Fold]):
-    """(y, predictions) over all inner validation rows for one model entry."""
+    """(y, predictions, ranking groups or None) over all inner validation rows."""
     from dstk import run as R
 
-    ys, outs = [], []
+    ys, outs, gs = [], [], []
     for f in folds:
         tr, va = R._has_target(prep, f.train), R._has_target(prep, f.valid)
         if not len(tr) or not len(va):
@@ -58,7 +58,9 @@ def _inner_outputs(prep, entry: ModelEntry, rows: np.ndarray, folds: list[Fold])
         model = R.fit_pipeline(prep, entry, tr)
         ys.append(R._y(prep, va))
         outs.append(R.predict(prep, model, prep.df.iloc[va]))
-    return np.concatenate(ys), np.concatenate(outs)
+        if prep.rank_groups is not None:
+            gs.append(prep.rank_groups[va])
+    return np.concatenate(ys), np.concatenate(outs), (np.concatenate(gs) if gs else None)
 
 
 # --- tuning ------------------------------------------------------------------------------------
@@ -71,8 +73,8 @@ def tune(prep, entry: ModelEntry, rows: np.ndarray) -> tuple[dict, list[dict]]:
     for values in itertools.product(*(grid[k] for k in keys)):
         params = dict(zip(keys, values, strict=True))
         cand = entry.model_copy(update={"params": {**entry.params, **params}, "tune": False})
-        y, out = _inner_outputs(prep, cand, rows, folds)
-        results.append({"params": params, "loss": _loss(prep, y, out)})
+        y, out, g = _inner_outputs(prep, cand, rows, folds)
+        results.append({"params": params, "loss": _loss(prep, y, out, g)})
     best = min(results, key=lambda r: r["loss"])  # first wins a tie: grid order
     return best["params"], results
 
@@ -120,13 +122,15 @@ def member_entries(cfg, entry: ModelEntry) -> list[ModelEntry]:
     return out
 
 
-def stack_weights(prep, y: np.ndarray, outputs: dict[str, np.ndarray]) -> dict[str, float]:
+def stack_weights(
+    prep, y: np.ndarray, outputs: dict[str, np.ndarray], groups: np.ndarray | None = None
+) -> dict[str, float]:
     """Convex weights (>= 0, sum 1) minimising the primary metric's loss on `outputs`."""
     names = list(outputs)
     arrays = [outputs[n] for n in names]
 
     def loss(w):
-        return _loss(prep, y, sum(wi * a for wi, a in zip(w, arrays, strict=True)))
+        return _loss(prep, y, sum(wi * a for wi, a in zip(w, arrays, strict=True)), groups)
 
     k = len(names)
     start = np.full(k, 1 / k)
@@ -148,10 +152,10 @@ def fit_ensemble(prep, entry: ModelEntry, rows: np.ndarray) -> FittedEnsemble:
     members = member_entries(prep.cfg, entry)
     if entry.method == "stack":
         folds = inner_folds(prep, rows)
-        outputs, y = {}, None
+        outputs, y, g = {}, None, None
         for m in members:
-            y, outputs[m.label] = _inner_outputs(prep, m, rows, folds)
-        weights = stack_weights(prep, y, outputs)
+            y, outputs[m.label], g = _inner_outputs(prep, m, rows, folds)
+        weights = stack_weights(prep, y, outputs, g)
     else:
         weights = {m.label: 1 / len(members) for m in members}
     fitted = {m.label: R.fit_pipeline(prep, m, rows) for m in members}

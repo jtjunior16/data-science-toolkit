@@ -2,6 +2,9 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 9: ranking. Grouped metrics (IC, Newey-West IC t, IC hit rate, NDCG@10, spread) with group-aware bootstrap and skill, `ranking.within` and `ranking.train_target`, the ranking demo, IC-by-date and score-bucket charts.
+- Ranking demo (rank target): ridge IC 0.246 (t 12), random forest 0.195, hist_gb 0.147, single best feature 0.242, equal-weighted composite 0.118 (diluted by a noise feature, as designed).
+- The first ranking run took 1m54s: per-group pandas ranks inside a Python loop, called for every bootstrap sample. Vectorising IC and spread with groupby ranks brought it to about 1m13s; the result matches the loop exactly.
 - Step 8: tuning and ensembles (`dstk.combine`: nested tuning, mean and stacked ensembles), scoring new data and the sealed test (`dstk.scoring`, `dstk score`, `dstk test --yes`), the Optuna example, and the sealed test result on the Integrity page. The toolkit is now usable for real regression, binary and multiclass projects. 311 tests.
 - Diabetes, 5-fold RMSE: ridge 53.46, tuned ridge 53.60, random forest 55.88, tuned random forest 56.02, mean ensemble 53.58, stacked (ridge, rf, knn) 53.17. Tuned ridge chose alpha 0.1 in one fold and 10 in the next: on 354 rows, inner tuning is noise, and the fixed defaults do as well. This supports the "fixed, conservative settings" rule.
 - Sealed test on the scratch diabetes demo: stacked RMSE 58.0 [49.1, 66.0] against 53.2 cross-validated, inside the interval.

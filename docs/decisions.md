@@ -1,6 +1,11 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Ranking is pointwise, scored within groups; training target defaults to the within-group rank
+Asked: How does the toolkit handle ranking problems?
+Chose: Every regression model registers for ranking and scores rows. Metrics rank within each group (`ranking.within`: the time column for cross-sectional problems, else the group): IC (primary), IC t-stat with Newey-West standard errors, IC hit rate, NDCG@10 with percentile-rank gains, and the top-minus-bottom 20% spread. Constant scores get IC 0 (no information) rather than missing, so the null model has a defined score. The bootstrap resamples whole groups. `ranking.train_target` defaults to `rank` (each row's target percentile within its group); scoring always uses the raw target.
+Why: On the ranking demo (heavy-tailed outcomes with a date-wide shock), training on within-date ranks raised IC for ridge from 0.233 to 0.246, random forest from 0.147 to 0.195 and hist_gb from 0.100 to 0.147, matching the trading repo's experience. Learning-to-rank objectives (LambdaRank) are not included; they need group-sorted fitting and integer relevance labels.
+
 ## 2026-12-11: Tuning and stacking are nested inside folds; a tuned run is one trial
 Asked: How do tuning and stacked ensembles stay honest?
 Chose: `tune` (built-in grid or your own) scores every combination on inner folds of the rows being fitted (time-aware when the outer validation is) and refits the best. In cross-validation that happens inside each outer fold. Stacked ensembles learn convex weights (>= 0, summing to 1) from the members' inner out-of-fold predictions, also inside each outer fold. Per-fold choices and the final choice are saved in the run's metadata. Built-in grids are small (at most 9 combinations) and centred on the conservative defaults.

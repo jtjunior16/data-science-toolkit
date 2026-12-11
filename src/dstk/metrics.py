@@ -35,10 +35,18 @@ Arr = np.ndarray
 @dataclass(frozen=True)
 class Metric:
     name: str
-    fn: Callable[[Arr, Arr], float]
+    fn: Callable[..., float]
     greater_is_better: bool
     tasks: frozenset[ProblemType]
     definition: str
+    grouped: bool = False  # ranking metrics: fn(y, p, groups), computed within each group
+
+    def __call__(self, y: Arr, p: Arr, groups: Arr | None = None) -> float:
+        if self.grouped:
+            if groups is None:
+                raise ValueError(f"metric {self.name!r} needs the groups to rank within")
+            return self.fn(y, p, groups)
+        return self.fn(y, p)
 
 
 def _rmse(y: Arr, p: Arr) -> float:
@@ -184,7 +192,107 @@ def reliability(y: Arr, p: Arr, bins: int = _ECE_BINS) -> list[dict]:
     ]
 
 
+# ranking: y numeric, p scores, g the group (date or query) each row is ranked within
+TOP_FRACTION = 0.2
+NDCG_K = 10
+
+
+def _groups(y: Arr, p: Arr, g: Arr):
+    order = np.argsort(g, kind="mergesort")
+    y, p, g = np.asarray(y, float)[order], np.asarray(p, float)[order], np.asarray(g)[order]
+    cuts = np.flatnonzero(g[1:] != g[:-1]) + 1
+    return zip(np.split(y, cuts), np.split(p, cuts), strict=True), g[np.r_[0, cuts]]
+
+
+def ic_series(y: Arr, p: Arr, g: Arr) -> pd.Series:
+    """Spearman correlation of score and target within each group (index = group). A group
+    whose scores are all equal carries no ranking information: IC 0. A group whose target is
+    constant can't be ranked: NaN (left out). Vectorised over groups."""
+    df = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float), "g": np.asarray(g)})
+    grp = df.groupby("g", sort=True)
+    ry, rp = grp["y"].rank(), grp["p"].rank()
+    df["ry"], df["rp"] = (
+        ry - ry.groupby(df["g"]).transform("mean"),
+        rp - rp.groupby(df["g"]).transform("mean"),
+    )
+    df["xy"], df["xx"], df["yy"] = df["ry"] * df["rp"], df["rp"] ** 2, df["ry"] ** 2
+    sums = df.groupby("g", sort=True)[["xy", "xx", "yy"]].sum()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ic = sums["xy"] / np.sqrt(sums["xx"] * sums["yy"])
+    ic[(sums["xx"] == 0) & (sums["yy"] > 0)] = 0.0  # constant scores: no information
+    ic[sums["yy"] == 0] = np.nan  # constant target: can't rank
+    return ic.astype(float)
+
+
+def _ic(y: Arr, p: Arr, g: Arr) -> float:
+    s = ic_series(y, p, g).dropna()
+    return float(s.mean()) if len(s) else float("nan")
+
+
+def newey_west_t(x: Arr, lags: int | None = None) -> float:
+    """t-stat of the mean of an ordered series with a Newey-West (HAC) standard error."""
+    x = np.asarray(x, float)
+    x = x[~np.isnan(x)]
+    n = len(x)
+    if n < 3:
+        return float("nan")
+    lags = int(np.floor(4 * (n / 100) ** (2 / 9))) if lags is None else lags
+    e = x - x.mean()
+    var = e @ e / n
+    for k in range(1, min(lags, n - 1) + 1):
+        var += 2 * (1 - k / (lags + 1)) * (e[k:] @ e[:-k]) / n
+    return float(x.mean() / np.sqrt(var / n)) if var > 0 else float("nan")
+
+
+def _ic_t(y: Arr, p: Arr, g: Arr) -> float:
+    return newey_west_t(ic_series(y, p, g).sort_index().to_numpy())
+
+
+def _ic_hit(y: Arr, p: Arr, g: Arr) -> float:
+    s = ic_series(y, p, g).dropna()
+    return float((s > 0).mean()) if len(s) else float("nan")
+
+
+def _ndcg_group(y: Arr, p: Arr, k: int) -> float:
+    """NDCG@k with gain = the target's percentile rank in the group (works for any numeric
+    target); tied scores share their gains (the expected DCG over random tie-breaks)."""
+    gain = pd.Series(y).rank(pct=True).to_numpy()
+    k = min(k, len(y))
+    disc = 1 / np.log2(np.arange(2, len(y) + 2))
+    disc[k:] = 0
+    order = np.argsort(-p, kind="mergesort")
+    ps, gs = p[order], gain[order]
+    _, inverse = np.unique(-ps, return_inverse=True)
+    tied = np.bincount(inverse, weights=gs) / np.bincount(inverse)
+    dcg = float(np.sum(tied[inverse] * disc))
+    ideal = float(np.sum(np.sort(gain)[::-1] * disc))
+    return dcg / ideal if ideal > 0 else float("nan")
+
+
+def _ndcg(y: Arr, p: Arr, g: Arr) -> float:
+    parts, _ = _groups(y, p, g)
+    vals = [_ndcg_group(yy, pp, NDCG_K) for yy, pp in parts if len(yy) > 1]
+    vals = [v for v in vals if not np.isnan(v)]
+    return float(np.mean(vals)) if vals else float("nan")
+
+
+def _spread(y: Arr, p: Arr, g: Arr) -> float:
+    """Mean target of the top TOP_FRACTION of each group minus the bottom TOP_FRACTION,
+    averaged over groups; tied scores rank together, so equal scores give 0."""
+    df = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float), "g": np.asarray(g)})
+    df["r"] = df.groupby("g")["p"].rank(pct=True, method="average")
+    sizes = df.groupby("g")["y"].transform("size")
+    df = df[sizes > 1]
+    if df.empty:
+        return float("nan")
+    top = df[df["r"] > 1 - TOP_FRACTION].groupby("g")["y"].mean()
+    bottom = df[df["r"] <= TOP_FRACTION].groupby("g")["y"].mean()
+    spread = (top - bottom).reindex(df["g"].unique()).fillna(0.0)
+    return float(spread.mean())
+
+
 REGRESSION = frozenset({ProblemType.REGRESSION})
+RANKING = frozenset({ProblemType.RANKING})
 BINARY = frozenset({ProblemType.BINARY})
 MULTICLASS = frozenset({ProblemType.MULTICLASS})
 METRICS: dict[str, Metric] = {
@@ -221,6 +329,50 @@ METRICS: dict[str, Metric] = {
             REGRESSION,
             "Spearman rank correlation between predictions and outcomes: do higher predictions "
             "go with higher outcomes? -1 to 1; 0 = no ordering skill.",
+        ),
+        Metric(
+            "ic",
+            _ic,
+            True,
+            RANKING,
+            "Information coefficient: Spearman correlation between scores and outcomes within "
+            "each group (e.g. each date), averaged over groups. 0 = no ordering skill.",
+            grouped=True,
+        ),
+        Metric(
+            "ic_t",
+            _ic_t,
+            True,
+            RANKING,
+            "t-statistic of the mean IC, with a Newey-West standard error that allows for "
+            "correlation between neighbouring groups. Above about 2 is unlikely to be chance.",
+            grouped=True,
+        ),
+        Metric(
+            "ic_hit",
+            _ic_hit,
+            True,
+            RANKING,
+            "IC hit rate: share of groups where the IC is positive. 0.5 = a coin toss.",
+            grouped=True,
+        ),
+        Metric(
+            "ndcg",
+            _ndcg,
+            True,
+            RANKING,
+            "NDCG@10: how close the top 10 of each group is to the best possible order, with "
+            "each row's gain its outcome's percentile in the group. 1 = perfect.",
+            grouped=True,
+        ),
+        Metric(
+            "spread",
+            _spread,
+            True,
+            RANKING,
+            "Top-minus-bottom spread: mean outcome of the top 20% by score minus the bottom 20%, "
+            "within each group, averaged. In target units.",
+            grouped=True,
         ),
         Metric(
             "roc_auc",
@@ -321,6 +473,7 @@ METRICS: dict[str, Metric] = {
 }
 PRIMARY = {
     ProblemType.REGRESSION: "rmse",
+    ProblemType.RANKING: "ic",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }
@@ -370,15 +523,21 @@ def score(
     samples: int = 1000,
     alpha: float = 0.05,
     seed: int = 0,
+    groups: Arr | None = None,
 ) -> dict[str, Score]:
-    """Each metric on all rows, with a percentile bootstrap interval."""
+    """Each metric on all rows, with a percentile bootstrap interval.
+
+    groups: what ranking metrics rank within (resampled rows keep their group).
+    """
     y, p = np.asarray(y), np.asarray(p, dtype=float)
+    g = None if groups is None else np.asarray(groups)
     idx = _boot_index(clusters, len(y), samples, seed) if samples else []
     out = {}
     for m in metrics:
-        boot = np.array([m.fn(y[i], p[i]) for i in idx]) if idx else np.array([np.nan])
-        lo, hi = np.nanquantile(boot, [alpha / 2, 1 - alpha / 2]) if idx else (np.nan, np.nan)
-        out[m.name] = Score(m.fn(y, p), float(lo), float(hi))
+        boot = np.array([m(y[i], p[i], None if g is None else g[i]) for i in idx])
+        ok = boot[np.isfinite(boot)] if len(boot) else boot
+        lo, hi = np.quantile(ok, [alpha / 2, 1 - alpha / 2]) if len(ok) else (np.nan, np.nan)
+        out[m.name] = Score(m(y, p, g), float(lo), float(hi))
     return out
 
 
@@ -401,20 +560,23 @@ def skill_vs_null(
     clusters: Arr | None = None,
     samples: int = 1000,
     seed: int = 0,
+    groups: Arr | None = None,
 ) -> Skill:
     y = np.asarray(y)
     p, p_null = np.asarray(p, dtype=float), np.asarray(p_null, dtype=float)
+    g = None if groups is None else np.asarray(groups)
     sign = 1 if metric.greater_is_better else -1
 
     def gain(i):
-        return sign * (metric.fn(y[i], p[i]) - metric.fn(y[i], p_null[i]))
+        gi = None if g is None else g[i]
+        return sign * (metric(y[i], p[i], gi) - metric(y[i], p_null[i], gi))
 
     full = np.arange(len(y))
     imp = gain(full)
     boot = np.array([gain(i) for i in _boot_index(clusters, len(y), samples, seed)])
     se = float(np.nanstd(boot, ddof=1)) if len(boot) > 1 else float("nan")
     z = imp / se if se and se > 0 else float("nan")
-    return Skill(metric.name, metric.fn(y, p_null), float(imp), se, float(z))
+    return Skill(metric.name, metric(y, p_null, g), float(imp), se, float(z))
 
 
 def expected_max_z(n_trials: int) -> float:

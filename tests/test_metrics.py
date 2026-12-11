@@ -147,3 +147,50 @@ def test_classification_primary_metrics_and_skill():
     assert sk.improvement > 0
     s = score(YM, PM, metrics_for(ProblemType.MULTICLASS), samples=50)
     assert set(s) == {"log_loss_mc", "accuracy", "f1_macro", "roc_auc_ovr", "brier_mc", "ece_mc"}
+
+
+# --- ranking -------------------------------------------------------------------------------------
+from dstk.metrics import ic_series, newey_west_t  # noqa: E402
+
+G = np.repeat(np.arange(40), 25)
+YR = rng.normal(size=1000)
+PR = 0.4 * YR + rng.normal(size=1000)
+
+
+def test_ic_is_the_mean_within_group_spearman():
+    import pandas as pd
+
+    per_group = [pd.Series(PR[G == k]).rank().corr(pd.Series(YR[G == k]).rank()) for k in range(40)]
+    assert METRICS["ic"](YR, PR, G) == pytest.approx(np.mean(per_group))
+    assert METRICS["ic_hit"](YR, PR, G) == pytest.approx(np.mean(np.array(per_group) > 0))
+    assert (ic_series(YR, np.zeros(1000), G) == 0).all()  # no information, not missing
+    with pytest.raises(ValueError, match="needs the groups"):
+        METRICS["ic"](YR, PR)
+
+
+def test_newey_west_shrinks_t_for_autocorrelated_series():
+    x = np.full(200, 0.05) + rng.normal(scale=0.1, size=200)
+    plain = x.mean() / (x.std() / np.sqrt(len(x)))
+    assert newey_west_t(x, lags=0) == pytest.approx(plain)
+    ar = np.zeros(200)
+    for i in range(1, 200):
+        ar[i] = 0.8 * ar[i - 1] + rng.normal(scale=0.1)
+    ar += 0.05
+    plain_ar = ar.mean() / (ar.std() / np.sqrt(len(ar)))
+    assert abs(newey_west_t(ar)) < 0.6 * abs(plain_ar)  # autocorrelation: much less certain
+
+
+def test_ndcg_and_spread():
+    assert METRICS["ndcg"](YR, YR, G) == pytest.approx(1)
+    assert METRICS["ndcg"](YR, -YR, G) < METRICS["ndcg"](YR, np.zeros(1000), G) < 1
+    perfect = METRICS["spread"](YR, YR, G)
+    assert perfect > 2 and METRICS["spread"](YR, -YR, G) == pytest.approx(-perfect)
+    assert METRICS["spread"](YR, np.zeros(1000), G) == 0
+    assert primary_metric(ProblemType.RANKING).name == "ic"
+
+
+def test_grouped_bootstrap_and_skill():
+    s = score(YR, PR, metrics_for(ProblemType.RANKING), clusters=G, samples=100, groups=G)
+    assert s["ic"].low < s["ic"].value < s["ic"].high
+    sk = skill_vs_null(YR, PR, np.zeros(1000), METRICS["ic"], G, samples=100, groups=G)
+    assert sk.null_value == 0 and sk.z > 5

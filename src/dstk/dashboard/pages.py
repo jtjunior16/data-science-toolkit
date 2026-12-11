@@ -114,6 +114,18 @@ def detail(project: d.Project) -> None:
 
 def _task_charts(project: d.Project, det: d.RunDetail) -> None:
     task, m, oof, dark = project.task, det.metrics, det.oof, is_dark()
+    if task is ProblemType.RANKING:
+        col = project.cfg.rank_column()
+        ics = d.ic_by_group(oof, col)
+        buckets = d.bucket_means(oof, col)
+        chart(charts.ic_chart(ics, col, dark), ics)
+        left, right = st.columns(2)
+        with left:
+            chart(charts.bucket_chart(buckets, dark), buckets)
+        with right:
+            res = d.residuals(oof)
+            chart(charts.pred_vs_actual(res, dark), res)
+        return
     if task is ProblemType.REGRESSION:
         res = d.residuals(oof)
         left, right = st.columns(2)
