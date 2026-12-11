@@ -68,8 +68,8 @@ def test_registry():
     assert all(m.description for m in MODELS.values())
     with pytest.raises(KeyError, match="unknown model"):
         get_model("magic")
-    with pytest.raises(NotImplementedError, match="no models for"):
-        default_models(ProblemType.CLUSTERING)  # not built yet (step 14)
+    for task in ProblemType:  # every problem type has defaults, its null model first
+        assert set(default_models(task)) <= set(models_for(task)), task
 
 
 def test_single_feature_picks_the_most_correlated_column():
