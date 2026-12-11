@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Default validation is chosen from the data, time first
+Asked: Which split method runs when the config doesn't name one?
+Chose: `auto`: forecast tasks backtest; any dataset with a time column uses expanding walk-forward; otherwise group folds when there is a group (stratified-group for classification), stratified folds for classification, and shuffled K-fold last.
+Why: If the data has time, a shuffled K-fold lets the model train on the future. The safe choice should be the one a project gets without asking.
+
+## 2026-12-11: The sealed test set is marked as opened before any label is read
+Asked: When does the test set count as used?
+Chose: `open_test_set` writes `runs/_test/opened.json` before it hands over the test rows, so a run that crashes halfway still counts. A second open raises `SealedTestAlreadyOpened` until someone deletes the folder by hand. Training rows whose targets overlap the test period are labelled `gap` and never used.
+Why: Same rule as the trading repo's final test, made stricter. Seeing test predictions and then rerunning after a "crash" is the easiest way to tune on the test set without meaning to.
+
+## 2026-12-11: Purge compares each training target's end with the validation start minus the embargo
+Asked: How do purge and embargo work for overlapping targets?
+Chose: A training row is kept only if its time is before the validation start and its target end (time + `horizon`, or a `target_end` column) is before the validation start minus `embargo`. Walk-forward and backtest folds only train on earlier rows, so the embargo extends the purge backwards (the trading repo's convention) rather than dropping rows after validation.
+Why: Same rule that worked for 4-week targets on weekly data. Folds only ever train on the past, so there are no later training rows for a forward embargo to remove.
+
 ## 2026-12-11: Two preprocessing stages: point-in-time features before splitting, fitted steps inside folds
 Asked: Where does each preprocessing step run, so nothing leaks?
 Chose: (1) `features:` (registry functions and named transforms) runs once on the whole dataset before splitting. It may use only rows at or before each row's time: time-ordered ops look back within a group, `by: date` compares rows at the same time, and `by: group` uses expanding (past-only) statistics. Every configured feature is leakage-tested by truncating and perturbing the future at two cutoffs. (2) `preprocess:` (imputation, encoding, scaling, global winsorize/z-score/rank) is a scikit-learn ColumnTransformer fitted on each fold's training rows. A global z-score or rank in `features:` is a config error that points to `preprocess.scale`.
