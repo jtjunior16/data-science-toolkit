@@ -59,10 +59,10 @@ def make_tabular(
     return df
 
 
-def demo_config(task: str | ProblemType, path: str) -> dict:
+def demo_config(task: str | ProblemType, path: str, name: str | None = None) -> dict:
     """A config mapping for a demo frame saved at `path` (handy for tests and examples)."""
     return {
-        "project": {"name": f"demo-{ProblemType(task).value}"},
+        "project": {"name": name or f"demo-{ProblemType(task).value}"},
         "task": ProblemType(task).value,
         "data": {"path": path},
         "dataset": {
@@ -73,3 +73,39 @@ def demo_config(task: str | ProblemType, path: str) -> dict:
             "split": "split",
         },
     }
+
+
+def make_panel(n_groups: int = 12, n_periods: int = 60, seed: int = 0) -> pd.DataFrame:
+    """A regression panel: one row per (group, date), for time-ordered features.
+
+    `x1` is autocorrelated within each group, `x3` has gaps (for ffill), `segment` is
+    fixed per group, and `target` depends on this and last period's `x1`.
+    """
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2023-01-02", periods=n_periods, freq="W-MON")
+    frames = []
+    for g in range(n_groups):
+        x1 = np.zeros(n_periods)
+        for t in range(1, n_periods):
+            x1[t] = 0.8 * x1[t - 1] + rng.normal()
+        frames.append(
+            pd.DataFrame(
+                {
+                    "date": dates,
+                    "group": f"g{g:02d}",
+                    "segment": ["small", "medium", "large"][g % 3],
+                    "x1": x1,
+                    "x2": rng.normal(size=n_periods),
+                    "x3": rng.lognormal(size=n_periods),
+                }
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    df.loc[rng.random(len(df)) < 0.15, "x3"] = np.nan
+    lag1 = df.groupby("group")["x1"].shift(1).fillna(0)
+    df["target"] = 0.6 * df["x1"] + 0.3 * lag1 + rng.normal(scale=0.5, size=len(df))
+    df.insert(0, "id", np.arange(len(df)))
+    df = df.sample(frac=1, random_state=seed).reset_index(drop=True)  # order must not matter
+    cutoff = df["date"].quantile(0.8)
+    df["split"] = np.where(df["date"] >= cutoff, "test", "train")
+    return df

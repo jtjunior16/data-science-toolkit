@@ -372,7 +372,7 @@ class _Checker:
         xv = x.astype(float)
         if discrete_y:
             aucs = [_auc(xv, (y == level).to_numpy()) for level in y.unique()]
-            return max(abs(2 * a - 1) for a in aucs), "|2·AUC − 1|"
+            return max(abs(2 * a - 1) for a in aucs), "|2*AUC - 1|"
         if not _is_numeric(y):
             return None, ""
         rho = xv.rank().corr(y.astype(float).rank())

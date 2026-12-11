@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: step 1)
+## Quickstart (works today: steps 1-2)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -50,6 +50,42 @@ target type and class sizes, missing rates, constant and identifier-like feature
 out-of-range values, unknown categories, target-leakage red flags (training rows only),
 and drift between training and newer rows. `dstk check` exits 1 on errors (`--strict`: on
 warnings too).
+
+### Features (step 2)
+A new feature is one function in a project file; transforms are named in YAML.
+Everything here is point in time and is built once, before splitting:
+```yaml
+features:
+  modules: [features.py]                         # your @feature functions
+  build:
+    mom: {fn: momentum, params: {k: [4, 12]}}    # list params expand: mom_4, mom_12
+  transforms:
+    - {column: spend, ops: [ffill, log1p, mean_4]}   # each group's own past
+    - {column: spend, ops: [rank], by: date}          # across rows at the same time
+```
+```python
+# features.py
+from dstk.features import feature
+
+
+@feature()
+def momentum(df, ctx, col="spend", k=4):
+    return df[col] - ctx.groupby(df[col]).shift(k)
+```
+`uv run dstk features config.yaml` builds them and leakage-tests each one: past values
+must not change when future rows are removed or altered. A failing feature exits 1.
+In a project's tests, `dstk.features.assert_point_in_time(df, cfg)` does the same.
+
+Anything that learns from data (imputation, encoding, scaling, global winsorize, z-score
+or rank) is under `preprocess:` and becomes a scikit-learn transformer that is fitted
+inside each fold: `dstk.preprocess.build_preprocessor(cfg, df)`.
+```yaml
+preprocess:
+  numeric: {impute: median, missing_indicator: true, scale: standard}  # scale: none|standard|robust|minmax|rank
+  categorical: {encode: onehot, min_frequency: 0.01}                    # encode: onehot|ordinal|target|none
+  columns:
+    zip_code: {kind: categorical, encode: target}   # cross-fitted target encoding
+```
 
 ```python
 from dstk import load_config, load_data, run_checks

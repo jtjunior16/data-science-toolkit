@@ -1,6 +1,7 @@
 """Command line: `data-science-toolkit` (alias `dstk`).
 
   dstk check config.yaml          load the data and run the data checks
+  dstk features config.yaml       build the configured features and leakage-test each one
   dstk demo regression out.parquet  write a demo dataset (and a config next to it)
 
 Later build steps add `run`, `dashboard` and `new`.
@@ -31,18 +32,49 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_features(args: argparse.Namespace) -> int:
+    from dstk.features import build_features, leakage_test, plan_features
+
+    cfg = load_config(args.config)
+    df = load_data(cfg)
+    built, new = build_features(df, cfg)
+    specs = {s.name: s for s in plan_features(cfg)}
+    results = leakage_test(df, cfg)
+    print(f"{cfg.project.name}: {len(new)} feature(s) built, {len(df):,} rows")
+    failed = 0
+    for r in results:
+        mark = {True: "ok  ", False: "LEAK", None: "skip"}[r.passed]
+        failed += r.passed is False
+        missing = built[r.feature].isna().mean()
+        print(f"  {mark} {r.feature:30} {specs[r.feature].source}  ({missing:.0%} missing)")
+        if r.passed is False:
+            print(f"       {r.detail}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        built.to_parquet(out, index=False)
+        print(f"wrote {out}")
+    return 1 if failed else 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
-    from dstk.demo import demo_config, make_tabular
+    from dstk.demo import demo_config, make_panel, make_tabular
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    df = make_tabular(args.task, n=args.rows, seed=args.seed, leak=args.leak)
+    if args.task == "panel":
+        df = make_panel(seed=args.seed)
+    else:
+        df = make_tabular(args.task, n=args.rows, seed=args.seed, leak=args.leak)
     if out.suffix.lower() == ".csv":
         df.to_csv(out, index=False)
     else:
         df.to_parquet(out, index=False)
     cfg_path = out.with_suffix(".yaml")
-    cfg = demo_config(args.task, out.name)
+    if args.task == "panel":
+        cfg = demo_config("regression", out.name, name="demo-panel")
+    else:
+        cfg = demo_config(args.task, out.name)
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     print(f"wrote {out} ({len(df):,} rows) and {cfg_path}")
     return 0
@@ -58,8 +90,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--strict", action="store_true", help="exit 1 on warnings as well as errors")
     c.set_defaults(func=cmd_check)
 
+    f = sub.add_parser("features", help="build features and leakage-test each one")
+    f.add_argument("config", help="path to the project's YAML config")
+    f.add_argument("--out", help="write the data with its features to this .parquet path")
+    f.set_defaults(func=cmd_features)
+
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
-    d.add_argument("task", choices=["regression", "binary", "multiclass"])
+    d.add_argument("task", choices=["regression", "binary", "multiclass", "panel"])
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)
     d.add_argument("--seed", type=int, default=0)

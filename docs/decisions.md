@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Two preprocessing stages: point-in-time features before splitting, fitted steps inside folds
+Asked: Where does each preprocessing step run, so nothing leaks?
+Chose: (1) `features:` (registry functions and named transforms) runs once on the whole dataset before splitting. It may use only rows at or before each row's time: time-ordered ops look back within a group, `by: date` compares rows at the same time, and `by: group` uses expanding (past-only) statistics. Every configured feature is leakage-tested by truncating and perturbing the future at two cutoffs. (2) `preprocess:` (imputation, encoding, scaling, global winsorize/z-score/rank) is a scikit-learn ColumnTransformer fitted on each fold's training rows. A global z-score or rank in `features:` is a config error that points to `preprocess.scale`.
+Why: Building features once is fast and matches how the trading stack worked, but only point-in-time computations are safe there. Anything that learns a statistic from many rows would see the validation period if run before splitting.
+
+## 2026-12-11: scikit-learn is a core dependency; default preprocessing scales numerics
+Asked: Is scikit-learn optional, and what is the default numeric preprocessing?
+Chose: scikit-learn (and scipy) are core. Numeric defaults: median imputation, a `<col>_missing` 0/1 flag for columns missing in training (never scaled), standard scaling. Categorical defaults: impute "__missing__", one-hot with unseen levels mapped to all zeros. Target encoding uses scikit-learn's cross-fitted TargetEncoder.
+Why: Preprocessing, splitting and most model families are built on scikit-learn, so it can't be optional. Scaling is required by linear models, k-NN, SVM and MLP and harmless for trees, so it is the safer default; tree-only projects can set `scale: none`.
+
+## 2026-12-11: Time-ordered features need one row per (group, time)
+Asked: What does "previous row" mean when a group has several rows at the same time?
+Chose: Time-ordered transforms (lag, diff, pct, rolling, ffill, expanding `by: group`) raise an error if (group, time) pairs repeat. Cross-sectional `by: date` ops work with repeats.
+Why: With ties, the "previous" row would be an arbitrary same-time row, which can leak same-period information. The fix (set `dataset.group` to the series id) belongs to the project.
+
 ## 2026-12-10: Drift check corrects PSI for sample size and requires significance
 Asked: When should the drift check warn?
 Chose: Report PSI minus its chance level, (bins - 1) * (1/n_reference + 1/n_newer), and warn only when that corrected PSI passes `drift_psi_warn` (0.1) or `drift_psi_alert` (0.25) and p < 0.01 under the chi-squared approximation (PSI / (1/n_reference + 1/n_newer) ~ chi-squared with bins - 1 degrees of freedom).

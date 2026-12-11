@@ -23,13 +23,14 @@ connection URL (`url_env`), never the URL itself.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from dstk.problem import ProblemType
+from dstk.transforms import validate_ops
 
 
 class _Strict(BaseModel):
@@ -133,6 +134,103 @@ class ChecksConfig(_Strict):
     allowed_categories: dict[str, list[Any]] = Field(default_factory=dict)
 
 
+By = Literal["group", "date"]
+
+
+class TransformSpec(_Strict):
+    """A raw column through point-in-time ops: {column: x, ops: [log1p, mean_4]}."""
+
+    column: str
+    ops: list[str] = Field(min_length=1)
+    by: By | None = None
+    name: str | None = None
+
+    @model_validator(mode="after")
+    def _ops_fit(self) -> "TransformSpec":
+        validate_ops(self.ops, self.by)
+        return self
+
+    @property
+    def output(self) -> str:
+        if self.name:
+            return self.name
+        # relative ops always have `by` (validated), and by: date only allows relative ops
+        suffix = f"_by_{self.by}" if self._relative() else ""
+        return f"{self.column}_{'_'.join(self.ops)}{suffix}"
+
+    def _relative(self) -> bool:
+        return any(op in ("zscore", "rank") or op.startswith("winsorize") for op in self.ops)
+
+
+class BuildSpec(_Strict):
+    """A registered feature function: {fn: ratio, params: {num: a, den: [b, c]}, ops: [log]}.
+
+    A list-valued param expands into one feature per value (name_b, name_c).
+    """
+
+    fn: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    ops: list[str] = Field(default_factory=list)
+    by: By | None = None
+
+    @model_validator(mode="after")
+    def _ops_fit(self) -> "BuildSpec":
+        validate_ops(self.ops, self.by)
+        return self
+
+
+class FeaturesConfig(_Strict):
+    """Point-in-time features built before splitting (see dstk.features)."""
+
+    modules: list[str] = Field(default_factory=list)
+    build: dict[str, BuildSpec] = Field(default_factory=dict)
+    transforms: list[TransformSpec] = Field(default_factory=list)
+
+
+class NumericPrep(_Strict):
+    impute: Literal["median", "mean", "constant", "none"] = "median"
+    fill_value: float = 0.0
+    missing_indicator: bool = True
+    winsorize: tuple[float, float] | None = None
+    scale: Literal["none", "standard", "zscore", "robust", "minmax", "rank"] = "standard"
+
+    @field_validator("winsorize")
+    @classmethod
+    def _quantiles(cls, v):
+        if v is not None and not 0 <= v[0] < v[1] <= 1:
+            raise ValueError("winsorize needs [lower, upper] with 0 <= lower < upper <= 1")
+        return v
+
+
+class CategoricalPrep(_Strict):
+    impute: Literal["constant", "most_frequent", "none"] = "constant"
+    encode: Literal["onehot", "ordinal", "target", "none"] = "onehot"
+    min_frequency: float | int | None = None
+    max_categories: int | None = None
+
+
+class ColumnPrep(_Strict):
+    """Per-column override. `kind` forces numeric or categorical handling."""
+
+    kind: Literal["numeric", "categorical"] | None = None
+    impute: str | None = None
+    fill_value: float | None = None
+    missing_indicator: bool | None = None
+    winsorize: tuple[float, float] | None = None
+    scale: str | None = None
+    encode: str | None = None
+    min_frequency: float | int | None = None
+    max_categories: int | None = None
+
+
+class PreprocessConfig(_Strict):
+    """Fitted preprocessing: learned from training rows inside each fold (see dstk.preprocess)."""
+
+    numeric: NumericPrep = Field(default_factory=NumericPrep)
+    categorical: CategoricalPrep = Field(default_factory=CategoricalPrep)
+    columns: dict[str, ColumnPrep] = Field(default_factory=dict)
+
+
 class ProjectInfo(_Strict):
     name: str
     description: str = ""
@@ -144,6 +242,9 @@ class Config(_Strict):
     data: DataSource
     dataset: DatasetSpec
     checks: ChecksConfig = Field(default_factory=ChecksConfig)
+    features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
+    seed: int = 0
     base_dir: Path = Field(default=Path("."), exclude=True)
 
     @field_validator("task", mode="before")
@@ -167,6 +268,8 @@ class Config(_Strict):
         overlap = set(d.features or []) & set(d.role_columns)
         if overlap:
             raise ValueError(f"columns can't be both features and roles: {sorted(overlap)}")
+        if self.preprocess.categorical.encode == "target" and not task.supervised:
+            raise ValueError("target encoding needs a target; this task is unsupervised")
         return self
 
     def resolve(self, path: str) -> Path:
