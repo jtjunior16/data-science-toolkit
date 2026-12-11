@@ -21,6 +21,44 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
+## Quickstart (works today: step 1)
+```bash
+uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
+uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
+```
+A project config declares the task, the data source and the dataset contract:
+```yaml
+project: {name: churn}
+task: binary          # regression | binary | multiclass | multilabel | ordinal | ranking | quantile
+                      # | survival | forecast | clustering | pca | anomaly
+data:
+  path: data/raw/customers.parquet            # .parquet or .csv, relative to this file
+  # sql: {query: "select * from customers", url_env: DATABASE_URL}   # needs the `sql` extra
+dataset:
+  row_id: customer_id
+  time: signup_date      # optional
+  group: region          # optional
+  target: churned
+  features: [age, plan, monthly_spend]        # optional: default is every other column
+  split: split           # optional column of train/test labels
+checks:
+  max_missing: 0.3
+  ranges: {age: [0, 120]}
+```
+The checks flag problems and never fix them: missing or mistyped columns, duplicate ids,
+target type and class sizes, missing rates, constant and identifier-like features,
+out-of-range values, unknown categories, target-leakage red flags (training rows only),
+and drift between training and newer rows. `dstk check` exits 1 on errors (`--strict`: on
+warnings too).
+
+```python
+from dstk import load_config, load_data, run_checks
+
+cfg = load_config("config.yaml")
+report = run_checks(load_data(cfg), cfg)
+print(report.format())
+```
+
 ## Develop the toolkit
 ```bash
 uv sync                                          # creates .venv and installs locked dependencies

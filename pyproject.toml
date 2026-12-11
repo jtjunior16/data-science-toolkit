@@ -3,17 +3,38 @@ name = "data-science-toolkit"
 version = "0.1.0"
 description = "A public, domain-free data-science toolkit (Python library, CLI and project template) that takes any new tabular problem to an honest, cross-validated minimum viable model in minutes."
 requires-python = ">=3.12"
+readme = "README.md"
+license = "MIT"
 dependencies = [
-    "pandas>=3.1.2",
-    "pyarrow>=26.0.1",
-    "pyyaml>=6.0.4",
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "pydantic>=2.6",
+    "pyyaml>=6.0",
+    "scipy>=1.11",
 ]
+
+[project.optional-dependencies]
+sql = ["sqlalchemy>=2.0"]
+all = ["data-science-toolkit[sql]"]
+
+[project.scripts]
+data-science-toolkit = "dstk.cli:main"
+dstk = "dstk.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dstk"]
 
 [dependency-groups]
 dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
+    "sqlalchemy>=2.0",
 ]
 
 [tool.ruff]
