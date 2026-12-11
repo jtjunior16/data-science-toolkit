@@ -7,8 +7,12 @@
       - {model: lightgbm, preprocess: {numeric: {impute: none}}}   # keep NaN for the model
 
 One name serves every task it supports: `random_forest` is a regressor for regression and
-a classifier for binary and multiclass tasks. Every model runs as
-Pipeline([preprocess, model]), so preprocessing is refitted on each fold's training rows.
+a classifier for binary and multiclass tasks. For quantile tasks a model predicts one column
+per level (`quantile.levels`): `random_forest` becomes a quantile regression forest, `hist_gb`,
+`lightgbm` and `xgboost` use a quantile loss, and every other regressor predicts its point
+estimate plus quantiles of its cross-fitted residuals (see `dstk.models.quantile`).
+Every model runs as Pipeline([preprocess, model]), so preprocessing is refitted on each
+fold's training rows.
 
 Defaults are fixed and conservative (small trees, strong regularisation): on small data
 they beat noisy tuning. Linear, SVM and MLP regressors standardise the target internally,
@@ -39,6 +43,7 @@ from sklearn.linear_model import (
     LinearRegression,
     LogisticRegression,
     PoissonRegressor,
+    QuantileRegressor,
     Ridge,
 )
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
@@ -53,12 +58,20 @@ from dstk.models.baselines import (
     SingleFeatureClassifier,
     SingleFeatureRegressor,
 )
+from dstk.models.quantile import (
+    DEFAULT_LEVELS,
+    MarginalQuantiles,
+    PerLevel,
+    QuantileForest,
+    ResidualQuantiles,
+)
 from dstk.problem import ProblemType
 
 REG = ProblemType.REGRESSION
 RANK = ProblemType.RANKING  # pointwise: every regressor scores rows, metrics rank them
 BIN = ProblemType.BINARY
 MULTI = ProblemType.MULTICLASS
+QUANT = ProblemType.QUANTILE
 CLF = (BIN, MULTI)
 
 
@@ -85,11 +98,14 @@ class ModelDef:
     def defaults_for(self, task: ProblemType) -> dict[str, Any]:
         return dict(self.specs[task].defaults)
 
-    def build(self, task: ProblemType, params: dict, seed: int):
+    def build(self, task: ProblemType, params: dict, seed: int, levels=None):
         if self.requires:
             require(*self.requires)
         spec = self.specs[task]
-        return spec.make({**spec.defaults, **params}, seed)
+        est = spec.make({**spec.defaults, **params}, seed)
+        if task is QUANT:
+            est.set_params(levels=tuple(levels or DEFAULT_LEVELS))
+        return est
 
 
 MODELS: dict[str, ModelDef] = {}
@@ -98,8 +114,9 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     BIN: ["majority", "single_feature", "composite", "logistic", "random_forest", "hist_gb"],
     MULTI: ["majority", "single_feature", "logistic", "random_forest", "hist_gb"],
     RANK: ["mean", "single_feature", "composite", "ridge", "random_forest", "hist_gb"],
+    QUANT: ["marginal", "ridge", "linear_quantile", "random_forest", "hist_gb"],
 }
-NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority", RANK: "mean"}
+NULL_MODEL = {REG: "mean", BIN: "majority", MULTI: "majority", RANK: "mean", QUANT: "marginal"}
 
 
 def register(model: ModelDef) -> ModelDef:
@@ -126,11 +143,25 @@ def _plain(cls, seeded=False, scaled_y=False, seed_arg="random_state"):
     return make
 
 
-def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=None):
-    """Register a model. reg / clf: (builder, defaults) for regression / classification."""
+def _residual(make):
+    """A quantile builder from a point-regressor builder: residual quantiles."""
+
+    def build(params, seed):
+        return ResidualQuantiles(make(params, seed), random_state=seed)
+
+    return build
+
+
+def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=None, quant=None):
+    """Register a model. reg / clf / quant: (builder, defaults) for regression /
+    classification / quantile. A regressor without its own quantile builder serves quantile
+    tasks through residual quantiles."""
     specs = {}
     if reg:
         specs[REG] = specs[RANK] = Spec(*reg)
+        specs[QUANT] = Spec(_residual(reg[0]), reg[1])
+    if quant:
+        specs[QUANT] = Spec(*quant)
     if clf:
         for t in clf_tasks:
             specs[t] = Spec(*clf)
@@ -196,6 +227,13 @@ add(
     clf_tasks=(BIN,),
 )
 
+add(
+    "marginal",
+    "baseline",
+    "Predicts the training target's quantiles for every row (the quantile null model).",
+    quant=(_plain(MarginalQuantiles), {}),
+)
+
 # --- linear and GLM ------------------------------------------------------------------------
 add("ols", "linear", "Ordinary least squares.", reg=(_plain(LinearRegression), {}))
 add(
@@ -229,6 +267,24 @@ add(
     clf=(_logistic, {"C": 1.0, "max_iter": 2000}),
 )
 
+
+def _linear_quantile(params, seed):
+    """Linear quantile regression on a standardised target, one model per level."""
+    qr = QuantileRegressor(solver="highs", **params)
+    return PerLevel(
+        TransformedTargetRegressor(regressor=qr, transformer=StandardScaler()),
+        "regressor__quantile",
+    )
+
+
+add(
+    "linear_quantile",
+    "linear",
+    "Linear quantile regression: a straight line for each level, fitted with the pinball loss "
+    "and an L1 penalty.",
+    quant=(_linear_quantile, {"alpha": 0.01}),
+)
+
 # --- trees ---------------------------------------------------------------------------------
 add(
     "random_forest",
@@ -236,6 +292,7 @@ add(
     "Average of many deep decision trees.",
     reg=(_plain(RandomForestRegressor, seeded=True), TREE),
     clf=(_plain(RandomForestClassifier, seeded=True), TREE),
+    quant=(_plain(QuantileForest, seeded=True), TREE),
 )
 add(
     "extra_trees",
@@ -250,6 +307,10 @@ add(
     "scikit-learn's gradient boosting: small trees added one by one, each fixing the last.",
     reg=(_plain(HistGradientBoostingRegressor, seeded=True), HGB),
     clf=(_plain(HistGradientBoostingClassifier, seeded=True), HGB),
+    quant=(
+        lambda p, s: PerLevel(HistGradientBoostingRegressor(loss="quantile", random_state=s, **p)),
+        HGB,
+    ),
 )
 
 # --- neighbours, SVM, MLP --------------------------------------------------------------------
@@ -279,12 +340,19 @@ add(
 
 
 # --- optional boosting libraries ---------------------------------------------------------------
-def _lib(module: str, cls_name: str, seed_arg: str = "random_state"):
+def _lib(module: str, cls_name: str, seed_arg: str = "random_state", **fixed):
     def make(params, seed):
         cls = getattr(require(module, "boost"), cls_name)
-        return cls(**{seed_arg: seed, **params})
+        return cls(**{seed_arg: seed, **fixed, **params})
 
     return make
+
+
+def _per_level(make, param: str):
+    def build(params, seed):
+        return PerLevel(make(params, seed), param)
+
+    return build
 
 
 LGBM = {
@@ -317,6 +385,7 @@ add(
     "LightGBM gradient boosting.",
     reg=(_lib("lightgbm", "LGBMRegressor"), LGBM),
     clf=(_lib("lightgbm", "LGBMClassifier"), LGBM),
+    quant=(_per_level(_lib("lightgbm", "LGBMRegressor", objective="quantile"), "alpha"), LGBM),
     requires=("lightgbm", "boost"),
 )
 add(
@@ -325,6 +394,12 @@ add(
     "XGBoost gradient boosting.",
     reg=(_lib("xgboost", "XGBRegressor"), XGB),
     clf=(_lib("xgboost", "XGBClassifier"), XGB),
+    quant=(
+        _per_level(
+            _lib("xgboost", "XGBRegressor", objective="reg:quantileerror"), "quantile_alpha"
+        ),
+        XGB,
+    ),
     requires=("xgboost", "boost"),
 )
 add(
@@ -344,11 +419,14 @@ def get_model(name: str) -> ModelDef:
     return MODELS[name]
 
 
-def make_estimator(name: str, task: ProblemType, params: dict | None = None, seed: int = 0):
+def make_estimator(
+    name: str, task: ProblemType, params: dict | None = None, seed: int = 0, levels=None
+):
+    """The model's estimator for `task`. levels: quantile tasks' levels (default 0.1/0.5/0.9)."""
     m = get_model(name)
     if task not in m.tasks:
         raise ValueError(f"model {name!r} doesn't support {task.value} tasks")
-    return m.build(task, params or {}, seed)
+    return m.build(task, params or {}, seed, levels)
 
 
 def models_for(task: ProblemType) -> list[str]:
@@ -372,7 +450,7 @@ register(
         "ensemble",
         "Combines other models' predictions: an equal-weighted average (method: mean) or "
         "weights learned on out-of-fold predictions inside each fold (method: stack).",
-        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK)},
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT)},
     )
 )
 
@@ -383,6 +461,7 @@ GRIDS: dict[str, dict[str, list]] = {
     "lasso": {"alpha": [0.001, 0.01, 0.1]},
     "elastic_net": {"alpha": [0.001, 0.01, 0.1], "l1_ratio": [0.2, 0.5, 0.8]},
     "poisson": {"alpha": [1e-4, 1e-3, 1e-2]},
+    "linear_quantile": {"alpha": [0.001, 0.01, 0.1]},
     "logistic": {"C": [0.1, 1.0, 10.0]},
     "random_forest": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},
     "extra_trees": {"min_samples_leaf": [2, 5, 20], "max_features": [0.3, 0.5, 1.0]},

@@ -26,6 +26,7 @@ from dstk.features import build_features
 from dstk.loaders import load_data
 from dstk.metrics import metrics_for, primary_metric, score, skill_vs_null
 from dstk.models import NULL_MODEL
+from dstk.models.quantile import level_column
 from dstk.sealed import TEST, TRAIN, SealedGuard, assign_split, open_test_set
 from dstk.store import RunStore
 
@@ -39,7 +40,12 @@ def saved_config(cfg: Config, run_id: str) -> Config:
 
 
 def _outputs(bundle: dict, X: pd.DataFrame) -> pd.DataFrame:
-    pipe, classes = bundle["pipeline"], bundle.get("classes")
+    pipe, classes, levels = bundle["pipeline"], bundle.get("classes"), bundle.get("levels")
+    if levels:
+        q = np.asarray(pipe.predict(X), dtype=float)
+        return pd.DataFrame(
+            {level_column(lv): q[:, i] for i, lv in enumerate(levels)}, index=X.index
+        )
     if classes is None:
         return pd.DataFrame({"pred": np.asarray(pipe.predict(X), dtype=float)}, index=X.index)
     proba = np.asarray(pipe.predict_proba(X), dtype=float)
@@ -125,8 +131,11 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
         if groups is not None:
             clusters = groups
         kw = {"samples": saved.run.bootstrap, "seed": saved.seed, "groups": groups}
-        scores = score(y, out, metrics_for(saved.task), clusters, alpha=saved.run.alpha, **kw)
-        primary = primary_metric(saved.task, saved.run.metric)
+        levels = prep.levels
+        scores = score(
+            y, out, metrics_for(saved.task, levels), clusters, alpha=saved.run.alpha, **kw
+        )
+        primary = primary_metric(saved.task, saved.run.metric, levels)
         skill = skill_vs_null(y, out, null_out, primary, clusters, **kw)
         cv = store.metrics(run_id)["scores"][primary.name]["value"]
         result = {
@@ -141,6 +150,8 @@ def score_test(cfg: Config, run_id: str, note: str = "") -> dict:
             "scores": {k: vars(v) for k, v in scores.items()},
             "skill": vars(skill),
         }
+        if levels is not None:
+            result["quantile"] = R.quantile_summary(levels, y, out, clusters, saved.run.alpha, kw)
         sealed.record(result)
     return result
 

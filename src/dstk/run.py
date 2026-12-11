@@ -31,17 +31,22 @@ from dstk.explain import permutation_drop, shap_importance, shap_values, summari
 from dstk.features import build_features, model_feature_columns
 from dstk.loaders import load_data
 from dstk.metrics import (
+    COVERAGE,
     Skill,
     hurdle_z,
     luck_hurdle,
     metrics_for,
+    nominal_coverage,
+    pinball_by_level,
     primary_metric,
+    quantile_calibration,
     reliability,
     score,
     skill_vs_null,
 )
 from dstk.models import NULL_MODEL, default_models, get_model, grid_for, make_estimator
 from dstk.models.imbalance import ImbalancedClassifier
+from dstk.models.quantile import level_column, middle_level
 from dstk.models.selection import TopKSelector
 from dstk.preprocess import build_preprocessor
 from dstk.problem import ProblemType
@@ -66,6 +71,7 @@ class Prepared:
     codes: np.ndarray | None = None  # classification: class code per row (NaN = no target)
     rank_groups: np.ndarray | None = None  # ranking: the group (date or query) per row
     train_y: np.ndarray | None = None  # ranking with train_target: rank: what models learn
+    levels: tuple[float, ...] | None = None  # quantile: the levels each model predicts
     null_oof: pd.DataFrame | None = field(default=None, repr=False)
 
 
@@ -93,6 +99,7 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     prep = Prepared(
         cfg, built, features, labels, folds, target, data_hash, clusters, classes, codes
     )
+    prep.levels = cfg.levels()
     rank_col = cfg.rank_column()
     if rank_col:
         prep.rank_groups = built[rank_col].to_numpy()
@@ -165,7 +172,7 @@ def entry_classification(cfg: Config, entry: ModelEntry) -> ClassificationConfig
 def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
     cfg = entry_config(prep.cfg, entry)
     pre = build_preprocessor(cfg, prep.df, prep.features)
-    est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed)
+    est = make_estimator(entry.model, cfg.task, entry.params, cfg.seed, prep.levels)
     if prep.classes is not None:
         cc = entry_classification(cfg, entry)
         if (cc.class_weight, cc.resample, cc.calibrate) != ("none", "none", "none"):
@@ -208,15 +215,18 @@ def fit_pipeline(prep: Prepared, entry: ModelEntry, rows: np.ndarray) -> Pipelin
 
 
 def pred_columns(prep: Prepared) -> list[str]:
-    """OOF prediction columns: `pred` (regression, binary P(positive)) or one per class."""
+    """OOF prediction columns: `pred` (regression, binary P(positive)), one per class
+    (multiclass) or one per quantile level (`q10`, `q50`, ...)."""
+    if prep.levels is not None:
+        return [level_column(q) for q in prep.levels]
     if prep.classes is None or len(prep.classes) == 2:
         return ["pred"]
     return [f"p_{c}" for c in prep.classes]
 
 
 def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
-    """Regression: predictions. Classification: rows x classes probabilities (all classes,
-    in code order, even if a training fold lacked one)."""
+    """Regression: predictions. Quantile: rows x levels. Classification: rows x classes
+    probabilities (all classes, in code order, even if a training fold lacked one)."""
     if prep.classes is None:
         return np.asarray(model.predict(X[prep.features]), dtype=float)
     proba = np.asarray(model.predict_proba(X[prep.features]), dtype=float)
@@ -227,7 +237,7 @@ def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
 
 def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray, groups: np.ndarray | None = None):
     """X -> the primary metric as a loss (higher = worse), for permutation importance."""
-    m = primary_metric(prep.cfg.task, prep.cfg.run.metric)
+    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.levels)
     sign = -1.0 if m.greater_is_better else 1.0
 
     def loss(X: pd.DataFrame) -> float:
@@ -262,7 +272,10 @@ def cross_validate(
             if role:
                 part[role] = X_va[role].to_numpy()
         part["y"] = _y(prep, va)
-        if prep.classes is None:
+        if prep.levels is not None:
+            for i, col in enumerate(pred_columns(prep)):
+                part[col] = out[:, i]
+        elif prep.classes is None:
             part["pred"] = out
         else:
             labels = np.asarray(prep.classes, dtype=object)
@@ -302,8 +315,8 @@ def _rank_groups(prep: Prepared, frame: pd.DataFrame) -> np.ndarray | None:
 
 def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
     cfg = prep.cfg
-    metrics = metrics_for(cfg.task)
-    primary = primary_metric(cfg.task, cfg.run.metric)
+    metrics = metrics_for(cfg.task, prep.levels)
+    primary = primary_metric(cfg.task, cfg.run.metric, prep.levels)
     clusters = prep.clusters[oof["_pos"].to_numpy()] if prep.clusters is not None else None
     y, p = oof["y"].to_numpy(), _p(prep, oof)
     groups = _rank_groups(prep, oof)
@@ -333,7 +346,22 @@ def evaluate(prep: Prepared, oof: pd.DataFrame) -> dict:
         out["classes"] = prep.classes
         out["class_counts"] = {str(c): int((y == i).sum()) for i, c in enumerate(prep.classes)}
         out["reliability"] = reliability(y, p)
+    if prep.levels is not None:
+        out["quantile"] = quantile_summary(prep.levels, y, p, clusters, cfg.run.alpha, kw)
     return out
+
+
+def quantile_summary(levels, y, p, clusters, alpha: float, kw: dict) -> dict:
+    """Interval coverage (with its bootstrap interval) and per-level calibration."""
+    cov = score(y, p, [COVERAGE.bind(levels)], clusters, alpha=alpha, **kw)["coverage"]
+    return {
+        "levels": list(levels),
+        "columns": [level_column(q) for q in levels],
+        "nominal": nominal_coverage(levels),
+        "coverage": vars(cov),
+        "calibration": quantile_calibration(y, p, levels),
+        "pinball_by_level": pinball_by_level(y, p, levels),
+    }
 
 
 def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
@@ -344,12 +372,27 @@ def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
         "pipeline": pipe,
         "features": prep.features,
         "classes": prep.classes,  # a classifier predicts codes 0..K-1 into this list
+        "levels": list(prep.levels) if prep.levels is not None else None,
         "task": prep.cfg.task.value,
         "target": prep.target,
         "model": entry.model,
         "label": entry.label,
         "dstk_version": __version__,
     }
+
+
+# Models whose SHAP values take minutes (no fast exact method; every SHAP evaluation is a
+# full prediction): skipped under `explain.shap: auto`, run under `on`.
+SLOW_SHAP = {(ProblemType.QUANTILE, "random_forest")}
+
+
+def shap_skip_reason(cfg: Config, entry: ModelEntry) -> str | None:
+    if cfg.explain.shap == "auto" and (cfg.task, entry.model) in SLOW_SHAP:
+        return (
+            f"{entry.model} has no fast SHAP method for {cfg.task.value} tasks (minutes per "
+            "run); permutation importance is shown instead. Set explain.shap: on to run it."
+        )
+    return None
 
 
 def shap_enabled(cfg: Config) -> bool:
@@ -385,6 +428,10 @@ def explain_run(
             prep.features,
             prep.classes,
             prep.cfg.seed,
+            output=middle_level(prep.levels) if prep.levels is not None else None,
+            output_name=(
+                level_column(prep.levels[middle_level(prep.levels)]) if prep.levels else None
+            ),
         )
         out["shap_values"], out["shap_data"] = res.values, res.data
         out["shap_importance"] = shap_importance(res.values)
@@ -418,11 +465,14 @@ def run_one(
     explaining = not check_of
     oof, perm = cross_validate(prep, entry, importance=explaining and cfg.explain.permutation)
     metrics = evaluate(prep, oof)
-    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble"
+    skipped = shap_skip_reason(cfg, entry) if explaining else None
+    use_shap = explaining and shap_enabled(cfg) and entry.model != "ensemble" and not skipped
     bundle = None
     if not check_of and (cfg.run.save_model or use_shap):
         bundle = fit_final(prep, entry)
     explanations = explain_run(prep, bundle, perm, use_shap) if explaining else {}
+    if skipped:
+        explanations["meta"]["shap_skipped"] = skipped
     kind = "check" if check_of else "trial"
     run_id, path = store.new_dir(entry.label, check_of)
     trials = store.n_trials() + (0 if check_of else 1)
@@ -508,8 +558,9 @@ def reproduce(cfg: Config, run_id: str, df: pd.DataFrame | None = None) -> dict:
     )
     prep = prepare(saved_cfg, df)
     result = run_one(prep, entry, store, check_of=run_id)
-    old = store.oof(run_id).set_index(["row_id", "fold"])["pred"]
-    new = result.oof.set_index(["row_id", "fold"])["pred"].reindex(old.index)
+    cols = pred_columns(prep)
+    old = store.oof(run_id).set_index(["row_id", "fold"])[cols]
+    new = result.oof.set_index(["row_id", "fold"])[cols].reindex(old.index)
     diff = float(np.nanmax(np.abs(old.to_numpy() - new.to_numpy()))) if len(old) else 0.0
     primary = result.metrics["primary"]
     was = store.metrics(run_id)["scores"][primary]["value"]

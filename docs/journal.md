@@ -2,6 +2,10 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 10: quantile regression. `task: quantile` with `quantile.levels`; `dstk.models.quantile` (marginal null model, per-level quantile losses, a quantile regression forest, residual quantiles for every other regressor); pinball, interval score, coverage error, width and quantile calibration metrics with coverage reported with an interval; run, ensembles, tuning, scoring and the sealed test; `dstk demo quantile`; interval and calibration charts.
+- Diabetes, 5-fold pinball: ridge 13.52, linear_quantile 13.46, random forest 13.65, hist_gb 14.54, marginal 19.33. hist_gb's 80% interval held only 54% of outcomes. Verdicts against the pre-registered rules are in decisions.
+- The first quantile run took 5m27s: the quantile forest's SHAP took 220s because the permutation explainer needs about 2.5 million forest predictions. Now SHAP explains the single model behind the median where there is one (tree SHAP for boosting: 0.1s) and skips the forest under `shap: auto`. The same five models now run in about 30s.
+- Wrong expectation: on synthetic data whose noise grows linearly with a feature, the quantile forest did not beat ridge; linear quantile regression did best.
 - Step 9: ranking. Grouped metrics (IC, Newey-West IC t, IC hit rate, NDCG@10, spread) with group-aware bootstrap and skill, `ranking.within` and `ranking.train_target`, the ranking demo, IC-by-date and score-bucket charts.
 - Ranking demo (rank target): ridge IC 0.246 (t 12), random forest 0.195, hist_gb 0.147, single best feature 0.242, equal-weighted composite 0.118 (diluted by a noise feature, as designed).
 - The first ranking run took 1m54s: per-group pandas ranks inside a Python loop, called for every bootstrap sample. Vectorising IC and spread with groupby ranks brought it to about 1m13s; the result matches the loop exactly.

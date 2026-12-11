@@ -309,9 +309,11 @@ def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import (
         bundled_config,
         demo_config,
+        make_diabetes,
         make_panel,
         make_ranking_panel,
         make_tabular,
+        quantile_config,
         ranking_config,
     )
 
@@ -321,6 +323,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         df = make_panel(seed=args.seed)
     elif args.task == "ranking":
         df = make_ranking_panel(seed=args.seed)
+    elif args.task == "quantile":
+        df = make_diabetes()
     elif args.task in BUNDLED:
         df = BUNDLED[args.task]()
     else:
@@ -334,6 +338,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         cfg = demo_config("regression", out.name, name="demo-panel")
     elif args.task == "ranking":
         cfg = ranking_config(out.name)
+    elif args.task == "quantile":
+        cfg = quantile_config(out.name)
     elif args.task in BUNDLED:
         cfg = bundled_config(args.task, out.name)
     else:
@@ -407,9 +413,10 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument(
         "task",
-        choices=["regression", "binary", "multiclass", "panel", "ranking", *BUNDLED],
-        help="synthetic (regression, binary, multiclass, panel, ranking) or a bundled "
-        "scikit-learn dataset (diabetes, breast_cancer, wine)",
+        choices=["regression", "binary", "multiclass", "panel", "ranking", "quantile", *BUNDLED],
+        help="synthetic (regression, binary, multiclass, panel, ranking), a bundled "
+        "scikit-learn dataset (diabetes, breast_cancer, wine), or quantile (diabetes as a "
+        "prediction-interval task)",
     )
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)

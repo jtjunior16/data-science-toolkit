@@ -2,7 +2,9 @@
 
 Inputs: regression metrics take the target and predictions. Classification metrics take
 class codes (0..K-1) and probabilities: for binary tasks P(positive class), a 1-D array;
-for multiclass tasks a rows x classes matrix.
+for multiclass tasks a rows x classes matrix. Quantile metrics take the target and a rows x
+levels matrix of predicted quantiles; they need the levels, bound by `metrics_for(task,
+levels)` (a metric used without them raises).
 
 Each metric has a one-line definition (the glossary reads these). Scores are computed on
 pooled out-of-fold predictions, with a (1 - alpha) bootstrap interval. When the data has
@@ -19,7 +21,7 @@ margin (the deflated Sharpe ratio's "probability above 0.95" rule).
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import NormalDist
 
 import numpy as np
@@ -40,8 +42,20 @@ class Metric:
     tasks: frozenset[ProblemType]
     definition: str
     grouped: bool = False  # ranking metrics: fn(y, p, groups), computed within each group
+    needs_levels: bool = False  # quantile metrics: fn(y, p, levels)
+    levels: tuple[float, ...] | None = None
+
+    def bind(self, levels) -> "Metric":
+        """This metric with the quantile levels it scores (other metrics: unchanged)."""
+        if not self.needs_levels or levels is None:
+            return self
+        return replace(self, levels=tuple(float(q) for q in levels))
 
     def __call__(self, y: Arr, p: Arr, groups: Arr | None = None) -> float:
+        if self.needs_levels:
+            if self.levels is None:
+                raise ValueError(f"metric {self.name!r} needs the quantile levels (bind them)")
+            return self.fn(y, p, self.levels)
         if self.grouped:
             if groups is None:
                 raise ValueError(f"metric {self.name!r} needs the groups to rank within")
@@ -291,7 +305,82 @@ def _spread(y: Arr, p: Arr, g: Arr) -> float:
     return float(spread.mean())
 
 
+# quantile: y numeric, p rows x levels predicted quantiles (sorted), levels ascending
+def _q(p: Arr, levels) -> tuple[Arr, Arr]:
+    p = np.asarray(p, float)
+    return (p[:, None] if p.ndim == 1 else p), np.asarray(levels, float)
+
+
+def _pinball(y: Arr, p: Arr, levels) -> float:
+    p, q = _q(p, levels)
+    d = np.asarray(y, float)[:, None] - p
+    return float(np.mean(np.maximum(q * d, (q - 1) * d)))
+
+
+def pinball_by_level(y: Arr, p: Arr, levels) -> list[float]:
+    p, q = _q(p, levels)
+    d = np.asarray(y, float)[:, None] - p
+    return [float(v) for v in np.mean(np.maximum(q * d, (q - 1) * d), axis=0)]
+
+
+def _outer(p: Arr, levels):
+    p, q = _q(p, levels)
+    if len(q) < 2:
+        return None
+    return p[:, 0], p[:, -1], q[0], q[-1]
+
+
+def nominal_coverage(levels) -> float:
+    q = sorted(levels)
+    return float(q[-1] - q[0]) if len(q) > 1 else float("nan")
+
+
+def _coverage(y: Arr, p: Arr, levels) -> float:
+    o = _outer(p, levels)
+    if o is None:
+        return float("nan")
+    y = np.asarray(y, float)
+    return float(np.mean((y >= o[0]) & (y <= o[1])))
+
+
+def _coverage_error(y: Arr, p: Arr, levels) -> float:
+    return abs(_coverage(y, p, levels) - nominal_coverage(levels))
+
+
+def _width(y: Arr, p: Arr, levels) -> float:
+    o = _outer(p, levels)
+    return float(np.mean(o[1] - o[0])) if o is not None else float("nan")
+
+
+def _interval_score(y: Arr, p: Arr, levels) -> float:
+    """Winkler / Gneiting-Raftery interval score of the outer interval: width plus misses
+    scaled by the tail probabilities (a proper score: rewards narrow intervals that cover)."""
+    o = _outer(p, levels)
+    if o is None:
+        return float("nan")
+    lo, hi, qlo, qhi = o
+    y = np.asarray(y, float)
+    below, above = np.maximum(lo - y, 0), np.maximum(y - hi, 0)
+    return float(np.mean(hi - lo + below / qlo + above / (1 - qhi)))
+
+
+def quantile_calibration(y: Arr, p: Arr, levels) -> list[dict]:
+    """Per level: the share of outcomes at or below the predicted quantile (ideal = level)."""
+    p, q = _q(p, levels)
+    below = np.asarray(y, float)[:, None] <= p
+    return [
+        {"level": float(lv), "observed": float(b), "count": int(len(p))}
+        for lv, b in zip(q, below.mean(axis=0), strict=True)
+    ]
+
+
+def _qce(y: Arr, p: Arr, levels) -> float:
+    rows = quantile_calibration(y, p, levels)
+    return float(np.mean([abs(r["observed"] - r["level"]) for r in rows]))
+
+
 REGRESSION = frozenset({ProblemType.REGRESSION})
+QUANTILE = frozenset({ProblemType.QUANTILE})
 RANKING = frozenset({ProblemType.RANKING})
 BINARY = frozenset({ProblemType.BINARY})
 MULTICLASS = frozenset({ProblemType.MULTICLASS})
@@ -373,6 +462,53 @@ METRICS: dict[str, Metric] = {
             "Top-minus-bottom spread: mean outcome of the top 20% by score minus the bottom 20%, "
             "within each group, averaged. In target units.",
             grouped=True,
+        ),
+        Metric(
+            "pinball",
+            _pinball,
+            False,
+            QUANTILE,
+            "Pinball (quantile) loss: for each level, misses below the predicted quantile cost "
+            "the level and misses above cost one minus it; averaged over rows and levels. In "
+            "target units. Lower is better.",
+            needs_levels=True,
+        ),
+        Metric(
+            "interval_score",
+            _interval_score,
+            False,
+            QUANTILE,
+            "Interval score of the outer interval (lowest to highest level): its width plus a "
+            "penalty for each outcome outside it, scaled up by how rare a miss should be. "
+            "Rewards narrow intervals that still cover. Lower is better.",
+            needs_levels=True,
+        ),
+        Metric(
+            "coverage_error",
+            _coverage_error,
+            False,
+            QUANTILE,
+            "Coverage error: gap between the share of outcomes inside the outer interval and "
+            "the share it should hold (e.g. 0.8 for levels 0.1 to 0.9). 0 = right on.",
+            needs_levels=True,
+        ),
+        Metric(
+            "width",
+            _width,
+            False,
+            QUANTILE,
+            "Mean width of the outer interval, in target units. Narrower is better only if "
+            "coverage holds.",
+            needs_levels=True,
+        ),
+        Metric(
+            "qce",
+            _qce,
+            False,
+            QUANTILE,
+            "Quantile calibration error: for each level, the gap between the level and the "
+            "share of outcomes at or below the predicted quantile, averaged. 0 = calibrated.",
+            needs_levels=True,
         ),
         Metric(
             "roc_auc",
@@ -474,23 +610,38 @@ METRICS: dict[str, Metric] = {
 PRIMARY = {
     ProblemType.REGRESSION: "rmse",
     ProblemType.RANKING: "ic",
+    ProblemType.QUANTILE: "pinball",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }
 
 
-def metrics_for(task: ProblemType) -> list[Metric]:
-    return [m for m in METRICS.values() if task in m.tasks]
+# Reported with an interval for quantile tasks, but not ranked: its ideal is the nominal share.
+COVERAGE = Metric(
+    "coverage",
+    _coverage,
+    True,
+    frozenset(),
+    "Coverage: share of outcomes inside the outer interval (lowest to highest level). It "
+    "should match the nominal share, e.g. 0.8 for levels 0.1 to 0.9.",
+    needs_levels=True,
+)
+METRICS[COVERAGE.name] = COVERAGE
 
 
-def primary_metric(task: ProblemType, override: str | None = None) -> Metric:
+def metrics_for(task: ProblemType, levels=None) -> list[Metric]:
+    """The task's metrics; quantile metrics bound to `levels`."""
+    return [m.bind(levels) for m in METRICS.values() if task in m.tasks]
+
+
+def primary_metric(task: ProblemType, override: str | None = None, levels=None) -> Metric:
     name = override or PRIMARY.get(task)
     if name is None or name not in METRICS:
         raise ValueError(f"no metric {name!r} for {task.value}")
     m = METRICS[name]
     if task not in m.tasks:
         raise ValueError(f"metric {name!r} doesn't apply to {task.value}")
-    return m
+    return m.bind(levels)
 
 
 # --- bootstrap ----------------------------------------------------------------------------

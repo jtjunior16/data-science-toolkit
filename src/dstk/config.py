@@ -312,6 +312,24 @@ class RankingConfig(_Strict):
     # within each group (drops group-wide shocks and tails); scoring always uses the raw target
 
 
+class QuantileConfig(_Strict):
+    """Quantile tasks: which quantiles each model predicts. The lowest and highest levels
+    bound the prediction interval (0.1 and 0.9: an 80% interval)."""
+
+    levels: list[float] = Field(default_factory=lambda: [0.1, 0.5, 0.9])
+
+    @field_validator("levels")
+    @classmethod
+    def _levels(cls, v: list[float]) -> list[float]:
+        if len(v) < 2:
+            raise ValueError("quantile.levels needs at least two levels (an interval)")
+        if any(not 0 < q < 1 for q in v):
+            raise ValueError("quantile.levels must be between 0 and 1")
+        if len(set(v)) != len(v):
+            raise ValueError("quantile.levels has a repeated level")
+        return sorted(float(q) for q in v)
+
+
 class ModelEntry(_Strict):
     """One model to run: a registered model, its settings and an optional preprocess override."""
 
@@ -388,6 +406,7 @@ class Config(_Strict):
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
     classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
+    quantile: QuantileConfig = Field(default_factory=QuantileConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     explain: ExplainConfig = Field(default_factory=ExplainConfig)
@@ -438,6 +457,10 @@ class Config(_Strict):
         if self.preprocess.categorical.encode == "target" and not task.supervised:
             raise ValueError("target encoding needs a target; this task is unsupervised")
         return self
+
+    def levels(self) -> tuple[float, ...] | None:
+        """The quantile levels for a quantile task (None for other tasks)."""
+        return tuple(self.quantile.levels) if self.task is ProblemType.QUANTILE else None
 
     def rank_column(self) -> str | None:
         """The column a ranking task ranks within (None for other tasks)."""

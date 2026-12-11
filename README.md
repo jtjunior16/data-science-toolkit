@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary, multiclass and ranking problems (steps 1-9 of 15). Quantile, ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for regression, binary, multiclass, ranking and quantile (prediction-interval) problems (steps 1-10 of 15). Ordinal, multi-label, survival, forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-9)
+## Quickstart (works today: steps 1-10)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -253,6 +253,30 @@ Every regression model works as a pointwise ranker. Metrics: IC (mean within-gro
 primary), IC t-stat with a Newey-West standard error, IC hit rate, NDCG@10 and the
 top-minus-bottom 20% spread. The bootstrap resamples whole groups. Model detail adds IC by
 date and mean outcome by score bucket.
+
+### Quantile regression: prediction intervals (step 10)
+```bash
+uv run dstk demo quantile demo/quantile.parquet   # the diabetes data as an interval task
+uv run dstk run demo/quantile.yaml
+```
+```yaml
+task: quantile
+quantile:
+  levels: [0.1, 0.5, 0.9]   # lowest and highest bound the interval: here 80%
+```
+Each model predicts one column per level (`q10`, `q50`, `q90`), sorted so levels never cross.
+Models: `marginal` (the training quantiles, the null model), `linear_quantile`,
+`random_forest` (a quantile regression forest), `hist_gb` / `lightgbm` / `xgboost` (quantile
+loss, one model per level), and every other regressor as its point prediction plus quantiles
+of its cross-fitted residuals (constant-width intervals). Metrics: pinball loss (primary),
+interval score, coverage error, interval width and quantile calibration error; coverage
+itself is reported with a bootstrap interval. Model detail shows every row's interval and a
+quantile calibration chart. SHAP explains the middle level (q50); the quantile forest skips
+SHAP under `explain.shap: auto` (minutes per run) and shows permutation importance.
+
+On the diabetes data, ridge with residual quantiles (pinball 13.52, coverage 0.805) is as good
+as the native quantile models; boosting with a quantile loss under-covers on small data
+(coverage 0.54 for an 80% interval). Check coverage before trusting an interval.
 
 ```python
 from dstk import load_config, load_data, run_checks

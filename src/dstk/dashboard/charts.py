@@ -720,3 +720,133 @@ def bucket_chart(df: pd.DataFrame, dark=False):
         "Score bucket",
         "Mean outcome",
     )
+
+
+# --- quantile -----------------------------------------------------------------------------------
+def quantile_calibration_chart(table: pd.DataFrame, dark=False):
+    """Observed share at or below each predicted quantile against the level (ideal: equal)."""
+    p = palette(dark)
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=[0, 1],
+                y=[0, 1],
+                mode="lines",
+                name="perfectly calibrated",
+                line={"color": p["reference"], "width": 1.5, "dash": "dot"},
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=table["level"],
+                y=table["observed"],
+                mode="lines+markers",
+                name="model",
+                line={"color": p["series"][0], "width": 2},
+                marker={"size": 10, "line": {"width": 2, "color": p["hover_bg"]}},
+                customdata=table["count"],
+                hovertemplate=(
+                    "Level %{x:.3g}<br>Outcomes at or below: %{y:.1%}"
+                    "<br>Rows %{customdata}<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    fig.update_layout(showlegend=False)
+    fig.update_xaxes(range=[-0.02, 1.02], tickformat=".0%")
+    fig.update_yaxes(range=[-0.02, 1.02], tickformat=".0%")
+    return _layout(
+        fig,
+        "Quantile calibration: share of outcomes below each predicted level (dotted = perfect)",
+        p,
+        "Quantile level",
+        "Outcomes at or below",
+        height=420,
+    )
+
+
+def interval_chart(rows: pd.DataFrame, nominal: float, middle: str, dark=False):
+    """Every row's prediction interval (band) and middle prediction (line), rows sorted by
+    the middle prediction; outcomes as dots, those outside the interval highlighted."""
+    p = palette(dark)
+    band = "rgba(132, 185, 243, 0.45)" if not dark else "rgba(35, 112, 205, 0.35)"  # ramp blue
+    inside = rows[rows["where"] == "inside"]
+    outside = rows[rows["where"] != "inside"]
+    hover = (
+        "Row %{customdata[0]} (fold %{customdata[1]})<br>Actual %{y:.4g}<br>"
+        "Interval %{customdata[2]:.4g} to %{customdata[3]:.4g}<br>%{customdata[4]}<extra></extra>"
+    )
+
+    def custom(df):
+        where = np.where(df["where"] == "inside", "inside the interval", "outside: " + df["where"])
+        return np.c_[
+            df["row_id"].astype(str),
+            df["fold"].astype(str),
+            df["interval_low"],
+            df["interval_high"],
+            where,
+        ]
+
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=rows["order"],
+                y=rows["interval_high"],
+                mode="lines",
+                line={"width": 0},
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Scatter(
+                x=rows["order"],
+                y=rows["interval_low"],
+                mode="lines",
+                line={"width": 0},
+                fill="tonexty",
+                fillcolor=band,
+                name=f"{nominal:.0%} interval",
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=rows["order"],
+                y=rows["middle"],
+                mode="lines",
+                name=f"{middle} prediction",
+                line={"color": p["series"][0], "width": 2},
+                hoverinfo="skip",
+            ),
+            go.Scatter(
+                x=inside["order"],
+                y=inside["y"],
+                mode="markers",
+                name="actual, inside",
+                marker={"size": 6, "color": p["reference"], "opacity": 0.7},
+                customdata=custom(inside),
+                hovertemplate=hover,
+            ),
+            go.Scatter(
+                x=outside["order"],
+                y=outside["y"],
+                mode="markers",
+                name="actual, outside",
+                marker={
+                    "size": 8,
+                    "color": p["series"][1],
+                    "line": {"width": 1, "color": p["hover_bg"]},
+                },
+                customdata=custom(outside),
+                hovertemplate=hover,
+            ),
+        ]
+    )
+    share = float((rows["where"] == "inside").mean()) if len(rows) else float("nan")
+    fig.update_layout(legend={"traceorder": "normal"})
+    fig.update_xaxes(zeroline=False)
+    return _layout(
+        fig,
+        f"Prediction intervals, rows sorted by prediction ({share:.1%} of outcomes inside; "
+        f"aim {nominal:.0%})",
+        p,
+        f"Rows, by {middle} prediction",
+        "Target",
+        height=440,
+    )

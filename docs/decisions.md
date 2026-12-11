@@ -1,6 +1,29 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Quantile results on the diabetes demo, against the pre-registered rules
+Asked: What did the step 10 comparison show (rules registered in the entry below)?
+Chose: Record the verdicts; keep `ridge` (residual quantiles) as the quantile baseline to beat, and keep `hist_gb` in the defaults as a visible warning. Diabetes, 5-fold pinball (coverage of the 80% interval, 95% interval): marginal 19.33 (0.802), ridge 13.52 (0.805 [0.765, 0.847]), linear_quantile 13.46 (0.776 [0.734, 0.822]), random_forest 13.65 (0.824 [0.785, 0.867]), hist_gb 14.54 (0.541 [0.493, 0.598]).
+1. Skill: all four clear the luck hurdle (z 7.2 to 11.2 against a hurdle of 2.84 after 5 trials).
+2. Calibration: ridge, linear_quantile and random_forest are calibrated; hist_gb under-covers (0.54).
+3. Native vs residual: linear_quantile's pinball (13.46) is lower than ridge's (13.52), but ridge's value is inside its interval [12.59, 14.38], so the rule says ridge stands.
+The synthetic check (noise growing linearly with one feature, 600 rows, walk-forward) did not go as expected: linear_quantile was best (0.387, coverage 0.765), then ridge (0.406), the forest (0.423) and hist_gb (0.453, coverage 0.557). The forest did not beat ridge; a linear quantile model captures noise that grows linearly, and the forest's leaves are coarse on 600 rows. Ridge's 0.406 is inside linear_quantile's interval [0.356, 0.420], so by rule 3 it is not a clear win either.
+Why: Pre-registered rules decide; the expectation about the forest was wrong and is recorded as wrong.
+
+## 2026-12-11: Quantile tasks: one column per level, residual quantiles for every regressor, SHAP on the middle level
+Asked: How do quantile (prediction-interval) tasks fit the toolkit?
+Chose: `task: quantile` with `quantile.levels` (default 0.1, 0.5, 0.9; at least two, so there is an interval). Predictions are rows x levels, sorted within each row (rearrangement removes quantile crossing and never worsens the pinball loss). Native quantile models where a library has one (linear quantile regression, a quantile regression forest built on scikit-learn's forest, quantile losses in hist_gb, LightGBM, XGBoost); every other regressor gets its point prediction plus quantiles of residuals cross-fitted on its training rows (5 folds), so any model can be compared on intervals. Primary metric: pinball loss averaged over levels; coverage is reported with a bootstrap interval but not ranked (its ideal is the nominal share, not "higher"). SHAP explains the middle level: exactly via the one model behind it when there is one (tree SHAP for boosting); the quantile forest has no fast method (2.5 million forest predictions for 100 rows), so `shap: auto` skips it with a recorded reason and `shap: on` runs it.
+Why: A shared output shape lets every metric, ensemble (an average of sorted quantiles stays sorted), scoring and the sealed test work unchanged. Residual quantiles give every model an honest interval at almost no cost and are the right baseline on small data. CatBoost's quantile losses take the level inside a string, so it uses residual quantiles. Conformalised quantile regression is left for later: the toolkit reports coverage, so a miscalibrated interval is visible.
+
+## 2026-12-11: Pre-registered: quantile comparison on the diabetes demo (step 10)
+Asked: Before any quantile run: what is compared, and what counts as a result?
+Chose: Data: scikit-learn diabetes (442 rows), 20% sealed test (not opened), default 5-fold CV, `quantile.levels` [0.1, 0.5, 0.9] (an 80% interval). Models: `marginal` (null), `ridge` (point prediction plus cross-fitted residual quantiles), `linear_quantile`, `random_forest` (quantile regression forest), `hist_gb` (quantile loss, one model per level). Primary metric: pinball loss averaged over the levels. Verdict rules, fixed now:
+1. A model has skill if its pinball skill z against `marginal` clears the luck hurdle at the trial count when it runs.
+2. Its 80% interval is calibrated if the bootstrap interval of its coverage contains 0.80; coverage below 0.75 is reported as under-coverage whatever the interval says.
+3. "Native quantile models beat residual quantiles" only if the best of `linear_quantile` / `random_forest` / `hist_gb` has lower pinball than `ridge` and its bootstrap interval excludes ridge's value; otherwise the simpler `ridge` stands.
+Expectation (written before running): the diabetes noise is close to constant across patients, so `ridge` with residual quantiles should be as good as any native model; `hist_gb` may under-cover (boosted quantile trees overfit small data). A second, synthetic check with noise that grows with a feature is where the forest should beat ridge.
+Why: Pre-registration (CLAUDE.md): the comparison and its verdict rules go in the log before the runs, so the result can't steer the rules.
+
 ## 2026-12-11: Ranking is pointwise, scored within groups; training target defaults to the within-group rank
 Asked: How does the toolkit handle ranking problems?
 Chose: Every regression model registers for ranking and scores rows. Metrics rank within each group (`ranking.within`: the time column for cross-sectional problems, else the group): IC (primary), IC t-stat with Newey-West standard errors, IC hit rate, NDCG@10 with percentile-rank gains, and the top-minus-bottom 20% spread. Constant scores get IC 0 (no information) rather than missing, so the null model has a defined score. The bootstrap resamples whole groups. `ranking.train_target` defaults to `rank` (each row's target percentile within its group); scoring always uses the raw target.

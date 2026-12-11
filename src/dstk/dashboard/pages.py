@@ -8,6 +8,7 @@ from dstk.dashboard import data as d
 from dstk.dashboard.ui import chart, is_dark, run_label, table, tile
 from dstk.glossary import TERMS, label, tip
 from dstk.metrics import METRICS, hurdle_z
+from dstk.models.quantile import middle_level
 from dstk.problem import ProblemType
 
 NO_RUNS = "No runs yet. Score some models first: `dstk run config.yaml`."
@@ -80,7 +81,7 @@ def detail(project: d.Project) -> None:
     folds = d.fold_scores(m)
     chart(charts.fold_chart(folds, p, is_dark()), folds)
     _task_charts(project, det)
-    over_time = d.metric_over_time(det.oof, project.cfg.dataset.time, p)
+    over_time = d.metric_over_time(det.oof, project.cfg.dataset.time, p, project.cfg.levels())
     if not over_time.empty:
         chart(
             charts.metric_time_chart(over_time, project.cfg.dataset.time, p, is_dark()), over_time
@@ -125,6 +126,20 @@ def _task_charts(project: d.Project, det: d.RunDetail) -> None:
         with right:
             res = d.residuals(oof)
             chart(charts.pred_vs_actual(res, dark), res)
+        return
+    if task is ProblemType.QUANTILE:
+        q = m["quantile"]
+        cov = q["coverage"]
+        st.caption(
+            f"The {q['nominal']:.0%} interval ({q['columns'][0]} to {q['columns'][-1]}) held "
+            f"{cov['value']:.1%} of outcomes (95% interval {cov['low']:.1%} to "
+            f"{cov['high']:.1%}). {tip('coverage')}"
+        )
+        rows = d.interval_rows(oof, q["levels"])
+        mid = q["columns"][middle_level(q["levels"])]
+        chart(charts.interval_chart(rows, q["nominal"], mid, dark), rows)
+        cal = d.quantile_calibration_table(m)
+        chart(charts.quantile_calibration_chart(cal, dark), cal)
         return
     if task is ProblemType.REGRESSION:
         res = d.residuals(oof)
@@ -314,6 +329,10 @@ def explain(project: d.Project) -> None:
         )
     info = d.shap_info(project, run_id)
     st.subheader("SHAP")
+    skipped = d.shap_skipped(project, run_id)
+    if not info and skipped:
+        st.caption(f"SHAP was skipped for this run: {skipped}")
+        return
     if not info:
         st.caption(
             "This run has no SHAP values: install the `explain` extra "

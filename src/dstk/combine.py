@@ -8,8 +8,8 @@ In cross-validation this happens inside each outer fold (nested), so a tuned run
 honest estimate of "tune, then fit" and counts as one trial.
 
 Ensembles (`model: ensemble, members: [...]`):
-- method: mean: the members' predictions (regression) or probabilities (classification),
-  averaged with equal weights.
+- method: mean: the members' predictions (regression), quantiles (quantile) or probabilities
+  (classification), averaged with equal weights. An average of sorted quantiles stays sorted.
 - method: stack: weights learned from the members' inner out-of-fold predictions, constrained
   to be non-negative and sum to 1 (a convex blend: conservative, and no member can be used
   "negatively"), minimising the primary metric's loss.
@@ -39,7 +39,7 @@ def inner_folds(prep, rows: np.ndarray) -> list[Fold]:
 
 def _loss(prep, y: np.ndarray, out: np.ndarray, groups: np.ndarray | None = None) -> float:
     """The primary metric as a loss (lower = better) for predictions from run.predict."""
-    m = primary_metric(prep.cfg.task, prep.cfg.run.metric)
+    m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.levels)
     if prep.classes is not None and len(prep.classes) == 2:
         out = out[:, 1]
     value = m(y, out, groups)
