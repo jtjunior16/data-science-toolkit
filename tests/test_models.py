@@ -69,7 +69,7 @@ def test_registry():
     with pytest.raises(KeyError, match="unknown model"):
         get_model("magic")
     with pytest.raises(NotImplementedError, match="no models for"):
-        default_models(ProblemType.FORECAST)  # not built yet (step 13)
+        default_models(ProblemType.CLUSTERING)  # not built yet (step 14)
 
 
 def test_single_feature_picks_the_most_correlated_column():

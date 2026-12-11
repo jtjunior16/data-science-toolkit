@@ -81,6 +81,7 @@ QUANT = ProblemType.QUANTILE
 ORD = ProblemType.ORDINAL
 MULTILABEL = ProblemType.MULTILABEL
 SURV = ProblemType.SURVIVAL
+FCST = ProblemType.FORECAST  # regressors predict the change h steps ahead (dstk.forecast)
 CLF = (BIN, MULTI)
 
 
@@ -129,6 +130,7 @@ DEFAULTS: dict[ProblemType, list[str]] = {
     ORD: ["majority", "ridge", "logistic", "random_forest", "hist_gb"],
     MULTILABEL: ["majority", "logistic", "random_forest", "hist_gb"],
     SURV: ["kaplan_meier", "cox", "weibull", "knn"],
+    FCST: ["naive", "drift", "ridge", "random_forest", "hist_gb"],
 }
 NULL_MODEL = {
     REG: "mean",
@@ -139,6 +141,7 @@ NULL_MODEL = {
     ORD: "majority",
     MULTILABEL: "majority",
     SURV: "kaplan_meier",
+    FCST: "naive",
 }
 
 
@@ -199,7 +202,7 @@ def add(name, family, description, reg=None, clf=None, clf_tasks=CLF, requires=N
     model serves ordinal tasks through residual-based class probabilities."""
     specs = {}
     if reg:
-        specs[REG] = specs[RANK] = Spec(*reg)
+        specs[REG] = specs[RANK] = specs[FCST] = Spec(*reg)
         specs[QUANT] = Spec(_residual(reg[0]), reg[1])
         specs[ORD] = Spec(_reg_ordinal(reg[0]), reg[1])
     if clf:
@@ -501,7 +504,25 @@ register(
         "ensemble",
         "Combines other models' predictions: an equal-weighted average (method: mean) or "
         "weights learned on out-of-fold predictions inside each fold (method: stack).",
-        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT, ORD, MULTILABEL, SURV)},
+        {t: Spec(_not_direct) for t in (REG, BIN, MULTI, RANK, QUANT, ORD, MULTILABEL, SURV, FCST)},
+    )
+)
+
+# --- forecasting (models predict the change from the current value) ------------------------------
+register(
+    ModelDef(
+        "naive",
+        "baseline",
+        "Forecasts no change: the value h steps ahead equals today's (the forecast null model).",
+        {FCST: Spec(_plain(DummyRegressor), {"strategy": "constant", "constant": 0.0})},
+    )
+)
+register(
+    ModelDef(
+        "drift",
+        "baseline",
+        "Forecasts the average change over h steps seen in training, added to today's value.",
+        {FCST: Spec(_plain(DummyRegressor), {"strategy": "mean"})},
     )
 )
 

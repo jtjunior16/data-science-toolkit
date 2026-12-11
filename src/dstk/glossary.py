@@ -347,6 +347,14 @@ _CHART = {
         group="chart",
     ),
     "time": Term("Time", "Time since the start, in the duration column's units.", group="chart"),
+    "target_time": Term(
+        "Target time",
+        "When the forecast value is observed: the row's time plus the forecast horizon.",
+        group="chart",
+    ),
+    "forecast_time": Term(
+        "Forecast time", "When the forecast value will be observed.", group="chart"
+    ),
     "survival": Term(
         "Survival", "Share of rows with no event yet by this time (Kaplan-Meier).", group="chart"
     ),
@@ -401,6 +409,7 @@ _METRIC_LABELS = {
     "c_index": "C-index",
     "brier_mid": "Brier (middle time)",
     "km_gap": "Calibration gap",
+    "smape": "sMAPE (%)",
 }
 
 TERMS: dict[str, Term] = {

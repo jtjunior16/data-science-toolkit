@@ -35,6 +35,14 @@ from dstk.explain import (
     summarise_permutation,
 )
 from dstk.features import build_features, model_feature_columns
+from dstk.forecast import (
+    INTERNAL,
+    TARGET_AHEAD,
+    TARGET_TIME,
+    forecast_frame,
+    now_column,
+    split_config,
+)
 from dstk.loaders import load_data
 from dstk.metrics import (
     COVERAGE,
@@ -85,6 +93,7 @@ class Prepared:
     multilabel: list[str] | None = None  # multi-label: the 0/1 target columns, in order
     event: str | None = None  # survival: the event column (1 = seen, 0 = censored)
     times: tuple[float, ...] | None = None  # survival: the times models predict S(t) at
+    forecast_now: str | None = None  # forecast: the current-value column added back
 
     @property
     def grid(self) -> tuple[float, ...] | None:
@@ -100,18 +109,24 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
         raise NotImplementedError("`dstk run` supports supervised tasks only so far")
     raw = load_data(cfg) if df is None else df
     built, new = build_features(raw, cfg)
-    features = model_feature_columns(cfg, built, new)
-    labels = assign_split(built, cfg)
-    folds = make_splits(built, cfg, labels)
+    forecasting = cfg.task is ProblemType.FORECAST
+    split_cfg = cfg
+    if forecasting:  # target = the value h steps ahead; its time bounds purging and the gap
+        built, extra = forecast_frame(built, cfg)
+        new = [*new, *extra]
+        split_cfg = split_config(cfg)
+    features = [f for f in model_feature_columns(cfg, built, new) if f not in INTERNAL]
+    labels = assign_split(built, split_cfg)
+    folds = make_splits(built, split_cfg, labels)
     if not folds:
         raise ValueError("no cross-validation folds: check the validation settings (dstk folds)")
-    validate_folds(built, cfg, folds, labels)
+    validate_folds(built, split_cfg, folds, labels)
     d = cfg.dataset
     cluster_col = d.time if d.time else d.group
     clusters = built[cluster_col].to_numpy() if cluster_col else None
     digest = pd.util.hash_pandas_object(raw, index=False).to_numpy()
     data_hash = hashlib.sha256(digest.tobytes()).hexdigest()[:12]
-    target = d.targets[0]
+    target = TARGET_AHEAD if forecasting else d.targets[0]
     classes = codes = None
     if cfg.task.class_target:
         classes = class_order(cfg, built.loc[(labels == TRAIN).to_numpy(), target])
@@ -122,6 +137,9 @@ def prepare(cfg: Config, df: pd.DataFrame | None = None) -> Prepared:
     prep.levels = cfg.levels()
     if multi:
         prep.multilabel = list(d.targets)
+    if forecasting:  # models learn the change from the current value
+        prep.forecast_now = now_column(cfg)
+        prep.train_y = (built[TARGET_AHEAD] - built[prep.forecast_now]).to_numpy(dtype=float)
     if cfg.task is ProblemType.SURVIVAL:
         prep.event = d.event
         prep.times = survival_times(cfg, built.loc[(labels == TRAIN).to_numpy()], target)
@@ -254,6 +272,9 @@ def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
     if prep.event is not None:
         both = prep.df[[prep.target, prep.event]].iloc[rows].notna().all(axis=1)
         return rows[both.to_numpy()]
+    if prep.forecast_now is not None:  # a target ahead and a current value to add it to
+        both = prep.df[[prep.target, prep.forecast_now]].iloc[rows].notna().all(axis=1)
+        return rows[both.to_numpy()]
     return rows[prep.df[prep.target].iloc[rows].notna().to_numpy()]
 
 
@@ -312,11 +333,17 @@ def pred_columns(prep: Prepared) -> list[str]:
     return [f"p_{c}" for c in prep.classes]
 
 
-def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
+def predict(
+    prep: Prepared, model: Pipeline, X: pd.DataFrame, base: np.ndarray | None = None
+) -> np.ndarray:
     """Regression: predictions. Quantile: rows x levels. Classification: rows x classes
     probabilities (all classes, in code order, even if a training fold lacked one)."""
     if prep.multilabel is not None:  # rows x labels P(label = 1)
         return np.asarray(model.predict_proba(X[prep.features]), dtype=float)
+    if prep.forecast_now is not None:  # predicted change + the current value
+        if base is None:
+            base = X[prep.forecast_now].to_numpy(dtype=float)
+        return np.asarray(model.predict(X[prep.features]), dtype=float) + base
     if prep.classes is None:
         return np.asarray(model.predict(X[prep.features]), dtype=float)
     proba = np.asarray(model.predict_proba(X[prep.features]), dtype=float)
@@ -325,13 +352,21 @@ def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
     return full
 
 
-def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray, groups: np.ndarray | None = None):
-    """X -> the primary metric as a loss (higher = worse), for permutation importance."""
+def _loss_fn(
+    prep: Prepared,
+    model: Pipeline,
+    y: np.ndarray,
+    groups: np.ndarray | None = None,
+    base: np.ndarray | None = None,
+):
+    """X -> the primary metric as a loss (higher = worse), for permutation importance. base:
+    forecast tasks' unshuffled current values (shuffling a feature mustn't move the level the
+    predicted change is added to)."""
     m = primary_metric(prep.cfg.task, prep.cfg.run.metric, prep.grid)
     sign = -1.0 if m.greater_is_better else 1.0
 
     def loss(X: pd.DataFrame) -> float:
-        out = predict(prep, model, X)
+        out = predict(prep, model, X, base)
         if prep.classes is not None and len(prep.classes) == 2:
             out = out[:, 1]
         return sign * m(y, out, groups)
@@ -361,6 +396,8 @@ def cross_validate(
         for role in (d.time, d.group):
             if role:
                 part[role] = X_va[role].to_numpy()
+        if prep.forecast_now is not None:
+            part["target_time"] = X_va[TARGET_TIME].to_numpy()
         y_va = _y(prep, va)
         if y_va.ndim == 2:  # multi-label labels, or survival [duration, event]
             for j, col in enumerate(truth_columns(prep)):
@@ -385,7 +422,8 @@ def cross_validate(
         parts.append(part)
         if importance:
             g = prep.rank_groups[va] if prep.rank_groups is not None else None
-            loss = _loss_fn(prep, model, _y(prep, va), g)
+            base = X_va[prep.forecast_now].to_numpy(dtype=float) if prep.forecast_now else None
+            loss = _loss_fn(prep, model, _y(prep, va), g, base)
             drops = permutation_drop(loss, X_va[prep.features], prep.features, ex.repeats, rng)
             perm += [{"fold": fold.name, "feature": f, "importance": v} for f, v in drops.items()]
     oof = pd.concat(parts, ignore_index=True)
@@ -481,6 +519,7 @@ def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
         "levels": list(prep.levels) if prep.levels is not None else None,
         "labels": prep.multilabel,  # multi-label: the target columns, in output order
         "times": list(prep.times) if prep.times is not None else None,  # survival
+        "forecast_now": prep.forecast_now,  # forecast: predictions are a change from this
         "task": prep.cfg.task.value,
         "target": prep.target,
         "model": entry.model,
@@ -529,7 +568,13 @@ def explain_run(
                 output_name=(
                     level_column(prep.levels[middle_level(prep.levels)]) if prep.levels else None
                 ),
-                units=SURVIVAL_SHAP_UNITS if prep.times is not None else None,
+                units=(
+                    SURVIVAL_SHAP_UNITS
+                    if prep.times is not None
+                    else FORECAST_SHAP_UNITS
+                    if prep.forecast_now
+                    else None
+                ),
             )
         except ShapSkipped as why:
             out["meta"]["shap_skipped"] = f"{why}. Permutation importance is shown instead."
@@ -546,6 +591,7 @@ def explain_run(
     return out
 
 
+FORECAST_SHAP_UNITS = "predicted change from the current value (target units)"
 SURVIVAL_SHAP_UNITS = "risk (1 minus the mean predicted survival over the time grid)"
 
 

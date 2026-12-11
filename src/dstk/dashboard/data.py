@@ -468,3 +468,18 @@ def risk_groups(oof: pd.DataFrame, n_points: int = 60) -> pd.DataFrame:
         for x, s in zip(grid, km_curve(t[m], e[m], grid), strict=True):
             rows.append({"group": g, "time": float(x), "survival": float(s), "count": int(m.sum())})
     return pd.DataFrame(rows)
+
+
+# --- forecasting -------------------------------------------------------------------------------
+def forecast_series(oof: pd.DataFrame, group_col: str | None, series=None) -> pd.DataFrame:
+    """One series' out-of-fold forecasts against what happened, by target time."""
+    rows = oof if not group_col or series is None else oof[oof[group_col] == series]
+    out = rows[["row_id", "fold", "target_time", "y", "pred"]].sort_values("target_time")
+    return out.reset_index(drop=True)
+
+
+def error_by_series(oof: pd.DataFrame, group_col: str) -> pd.DataFrame:
+    """Mean absolute forecast error per series, largest first."""
+    err = (oof["y"] - oof["pred"]).abs()
+    out = err.groupby(oof[group_col]).agg(mae="mean", count="size")
+    return out.sort_values("mae", ascending=False).rename_axis(group_col).reset_index()

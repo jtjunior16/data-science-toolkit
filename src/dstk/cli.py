@@ -73,6 +73,11 @@ def cmd_folds(args: argparse.Namespace) -> int:
 
     cfg = load_config(args.config)
     df = load_data(cfg)
+    if cfg.task.value == "forecast":  # targets lie ahead of each row: purge by target time
+        from dstk.forecast import forecast_frame, split_config
+
+        df, _ = forecast_frame(df, cfg)
+        cfg = split_config(cfg)
     labels = assign_split(df, cfg)
     folds = make_splits(df, cfg, labels)
     validate_folds(df, cfg, folds, labels)
@@ -313,10 +318,12 @@ def cmd_demo(args: argparse.Namespace) -> int:
         make_multilabel,
         make_panel,
         make_ranking_panel,
+        make_series,
         make_tabular,
         multilabel_config,
         quantile_config,
         ranking_config,
+        series_config,
     )
 
     out = Path(args.out)
@@ -329,6 +336,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         df = make_diabetes()
     elif args.task == "multilabel":
         df = make_multilabel(n=args.rows, seed=args.seed)
+    elif args.task == "forecast":
+        df = make_series(seed=args.seed)
     elif args.task in BUNDLED:
         df = BUNDLED[args.task]()
     else:
@@ -346,6 +355,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
         cfg = quantile_config(out.name)
     elif args.task == "multilabel":
         cfg = multilabel_config(out.name)
+    elif args.task == "forecast":
+        cfg = series_config(out.name)
     elif args.task in BUNDLED:
         cfg = bundled_config(args.task, out.name)
     else:
@@ -426,12 +437,14 @@ def build_parser() -> argparse.ArgumentParser:
             "ordinal",
             "multilabel",
             "survival",
+            "forecast",
             "panel",
             "ranking",
             "quantile",
             *BUNDLED,
         ],
-        help="synthetic (regression, binary, multiclass, ordinal, multilabel, survival, panel, "
+        help="synthetic (regression, binary, multiclass, ordinal, multilabel, survival, forecast, "
+        "panel, "
         "ranking), "
         "a bundled "
         "scikit-learn dataset (diabetes, breast_cancer, wine), or quantile (diabetes as a "

@@ -228,6 +228,55 @@ def multilabel_config(path: str, n_labels: int = 4) -> dict:
     }
 
 
+def make_series(n_series: int = 6, n_weeks: int = 156, seed: int = 0) -> pd.DataFrame:
+    """Forecasting demo: weekly `sales` for several stores (`store`), each a level with a
+    trend, yearly seasonality and noise, plus `leading`, a covariate that moves before sales
+    do (a demand signal four weeks ahead). The last fifth of weeks is the sealed test set."""
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2021-01-04", periods=n_weeks, freq="W-MON")
+    week = np.arange(n_weeks)
+    frames = []
+    for i in range(n_series):
+        level = rng.uniform(80, 200)
+        trend = rng.normal(0.15, 0.1)
+        season = rng.uniform(5, 20) * np.sin(2 * np.pi * (week / 52 + rng.uniform()))
+        leading = rng.normal(size=n_weeks + 4)
+        demand = 6 * leading[:-4]  # today's sales follow the signal from four weeks ago
+        sales = level + trend * week + season + demand + rng.normal(scale=4, size=n_weeks)
+        frames.append(
+            pd.DataFrame(
+                {"date": dates, "store": f"s{i}", "leading": leading[4:], "sales": sales.round(1)}
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    df.insert(0, "id", np.arange(len(df)))
+    cutoff = df["date"].quantile(0.8)
+    df["split"] = np.where(df["date"] >= cutoff, "test", "train")
+    return df
+
+
+def series_config(path: str) -> dict:
+    return {
+        "project": {"name": "demo-forecast"},
+        "task": "forecast",
+        "data": {"path": path},
+        "dataset": {
+            "row_id": "id",
+            "time": "date",
+            "group": "store",
+            "target": "sales",
+            "split": "split",
+        },
+        "forecast": {
+            "horizon": 4,
+            "lags": [1, 2, 4],
+            "rolling": [4, 13],
+            "season": 52,
+            "calendar": ["weekofyear"],
+        },
+    }
+
+
 def quantile_config(path: str) -> dict:
     """The diabetes data as a quantile task: an 80% prediction interval and the median."""
     cfg = bundled_config("diabetes", path)
