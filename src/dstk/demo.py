@@ -388,3 +388,24 @@ def ranking_config(path: str) -> dict:
             "split": "split",
         },
     }
+
+
+def demo_for_task(task: str | ProblemType, path: str = "data.parquet") -> tuple[pd.DataFrame, dict]:
+    """A small demo dataset and a matching config for any problem type."""
+    task = ProblemType(task)
+    t = task.value
+    makers = {
+        "regression": lambda: (make_diabetes(), bundled_config("diabetes", path)),
+        "binary": lambda: (make_breast_cancer(), bundled_config("breast_cancer", path)),
+        "multiclass": lambda: (make_wine(), bundled_config("wine", path)),
+        "ordinal": lambda: (make_tabular("ordinal"), demo_config("ordinal", path)),
+        "multilabel": lambda: (make_multilabel(), multilabel_config(path)),
+        "ranking": lambda: (make_ranking_panel(), ranking_config(path)),
+        "quantile": lambda: (make_diabetes(), quantile_config(path)),
+        "survival": lambda: (make_tabular("survival"), demo_config("survival", path)),
+        "forecast": lambda: (make_series(), series_config(path)),
+        "clustering": lambda: (make_iris(), iris_config(path, "clustering")),
+        "pca": lambda: (make_iris(), iris_config(path, "pca")),
+        "anomaly": lambda: (make_anomalies(), anomaly_config(path)),
+    }
+    return makers[t]()

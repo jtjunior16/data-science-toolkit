@@ -25,6 +25,7 @@ from dstk.checks import run_checks
 from dstk.config import load_config
 from dstk.demo import BUNDLED
 from dstk.loaders import load_data
+from dstk.problem import ProblemType
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -310,6 +311,19 @@ def cmd_screen(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_new(args: argparse.Namespace) -> int:
+    from dstk.template import new_project
+
+    written = new_project(args.path, args.task, demo=args.demo, force=args.force)
+    root = Path(args.path)
+    print(f"created {root} ({args.task}) with {len(written)} files:")
+    for p in written:
+        print(f"  {p.relative_to(root).as_posix()}")
+    step = "uv run dstk run config.yaml" if args.demo else "edit config.yaml (dataset roles)"
+    print(f"next: cd {root} && uv sync, then {step}")
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import (
         anomaly_config,
@@ -438,6 +452,13 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--port", type=int, default=8501)
     db.add_argument("--headless", action="store_true", help="don't open a browser")
     db.set_defaults(func=cmd_dashboard)
+
+    n = sub.add_parser("new", help="create a new project folder (config, features, docs)")
+    n.add_argument("path", help="folder to create; its name becomes the project name")
+    n.add_argument("--task", required=True, choices=[t.value for t in ProblemType])
+    n.add_argument("--demo", action="store_true", help="include a small dataset that runs at once")
+    n.add_argument("--force", action="store_true", help="write into an existing folder")
+    n.set_defaults(func=cmd_new)
 
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument(

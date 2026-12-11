@@ -2,6 +2,9 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 15: `data-science-toolkit new` (`dstk.template`), one demo dataset per problem type (`demo_for_task`), README "Start a project" section and dashboard chart images (`scripts/make_readme_images.py`). All 15 roadmap steps are done.
+- A generated survival demo project ran end to end straight away (Cox and Weibull C-index about 0.74). The stub feature `ratio` clashed with a built-in feature of the same name; renamed to `per_unit`.
+- The README's install command pins `@v0.1.0`, but no tag exists yet; generated projects pin the same tag.
 - Step 14: clustering, PCA and anomaly detection (`dstk.unsupervised`, `dstk.models.unsupervised`): held-out per-row scoring against null models, reference labels for checking only, k chosen by silhouette or BIC, row maps on two principal components, cluster sizes, PCA explained variance and loadings, anomaly score distributions, `dstk demo clustering|pca|anomaly`, scoring new rows and the sealed test.
 - Expectations before running: k-means picks 2 clusters on iris with ARI 0.5-0.7; PCA keeps 2 components over 90%; both anomaly detectors above AUC 0.9. Results: 2 clusters, ARI 0.584; 2 components, 95.9%; AUC 0.992 and 0.999.
 - PCA and LOF warned about missing feature names: rows went to the models as bare arrays. The models now get named frames, and LOF (which drops names inside score_samples) fits and scores plain arrays.
