@@ -109,3 +109,29 @@ def make_panel(n_groups: int = 12, n_periods: int = 60, seed: int = 0) -> pd.Dat
     cutoff = df["date"].quantile(0.8)
     df["split"] = np.where(df["date"] >= cutoff, "test", "train")
     return df
+
+
+def make_diabetes() -> pd.DataFrame:
+    """scikit-learn's diabetes data (442 patients, bundled, no download): regression demo.
+
+    Ten baseline measurements (age, sex, BMI, blood pressure, six blood serum values),
+    already centred and scaled; target = disease progression one year later.
+    """
+    from sklearn.datasets import load_diabetes
+
+    raw = load_diabetes(as_frame=True).frame
+    df = raw.rename(
+        columns={"s1": "tc", "s2": "ldl", "s3": "hdl", "s4": "tch", "s5": "ltg", "s6": "glu"}
+    )
+    df.insert(0, "id", np.arange(len(df)))
+    return df
+
+
+def diabetes_config(path: str) -> dict:
+    return {
+        "project": {"name": "demo-diabetes"},
+        "task": "regression",
+        "data": {"path": path},
+        "dataset": {"row_id": "id", "target": "target"},
+        "validation": {"test": {"fraction": 0.2}},
+    }

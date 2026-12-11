@@ -4,19 +4,15 @@ Declare a dataset and a task in YAML, load the data, check it, and (in later
 steps) run leakage-safe cross-validated models and compare them.
 """
 
-from importlib.metadata import PackageNotFoundError, version
-
+from dstk._version import __version__
 from dstk.checks import CheckReport, Finding, run_checks
 from dstk.config import Config, load_config
 from dstk.loaders import load_data
 from dstk.problem import ProblemType
+from dstk.run import reproduce, run_models
 from dstk.sealed import assign_split, open_test_set
 from dstk.splits import Fold, inner_splits, make_splits
-
-try:
-    __version__ = version("data-science-toolkit")
-except PackageNotFoundError:  # running from a source tree that isn't installed
-    __version__ = "0.0.0"
+from dstk.store import RunStore
 
 __all__ = [
     "CheckReport",
@@ -24,6 +20,7 @@ __all__ = [
     "Finding",
     "Fold",
     "ProblemType",
+    "RunStore",
     "__version__",
     "assign_split",
     "inner_splits",
@@ -31,5 +28,7 @@ __all__ = [
     "load_data",
     "make_splits",
     "open_test_set",
+    "reproduce",
     "run_checks",
+    "run_models",
 ]

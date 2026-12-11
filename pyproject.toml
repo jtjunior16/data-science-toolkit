@@ -17,7 +17,12 @@ dependencies = [
 
 [project.optional-dependencies]
 sql = ["sqlalchemy>=2.0"]
-all = ["data-science-toolkit[sql]"]
+all = ["data-science-toolkit[sql,boost]"]
+boost = [
+    "catboost>=1.2",
+    "lightgbm>=4.0",
+    "xgboost>=2.0",
+]
 
 [project.scripts]
 data-science-toolkit = "dstk.cli:main"

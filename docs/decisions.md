@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: Luck hurdle: skill against the null model, deflated by the number of trials
+Asked: How does a domain-free toolkit report "how good a result must be to beat luck"?
+Chose: Every run is also scored against the task's null model (training mean for regression) on the same out-of-fold rows. A paired bootstrap of the improvement in the primary metric, resampling whole dates when there is a time column (else groups), gives a skill z. After N scored trials (every `dstk run` result, including baselines; reproduction checks excluded), a run beats luck when z > E[max of N standard normals] + 1.645, i.e. P(true skill above the luck maximum) >= 0.95. The leaderboard also shows the hurdle in metric units.
+Why: This generalises the trading repo's deflated Sharpe ratio (Bailey & Lopez de Prado) from Sharpe to any metric. It treats trials as independent, which overstates the hurdle when runs are near-copies. That is the conservative side to err on.
+
+## 2026-12-11: Fixed, conservative model defaults; regularised regressors standardise the target
+Asked: What settings do models use before any tuning?
+Chose: Fixed defaults per model: small leaves and 300 trees for forests and boosting, learning rate 0.05, ridge alpha 1, lasso and elastic net alpha 0.01. Ridge, lasso, elastic net, SVM and MLP standardise the target internally (TransformedTargetRegressor), so one penalty suits any target scale. Default regression set: mean, single_feature, composite, ridge, random_forest, hist_gb (no optional libraries needed).
+Why: "Fixed, conservative settings beat noisy inner tuning on small data." On the diabetes demo these defaults give ridge an out-of-fold RMSE of 53.5, in line with published results.
+
+## 2026-12-11: CI installs every optional extra
+Asked: Are models from optional libraries tested in CI?
+Chose: CI runs `uv sync --locked --all-extras`. Tests skip a model only when its library isn't installed, which happens locally, never in CI.
+Why: A model that is only tested on one laptop will break unnoticed. The cost is a longer install in CI.
+
 ## 2026-12-11: Default validation is chosen from the data, time first
 Asked: Which split method runs when the config doesn't name one?
 Chose: `auto`: forecast tasks backtest; any dataset with a time column uses expanding walk-forward; otherwise group folds when there is a group (stratified-group for classification), stratified folds for classification, and shuffled K-fold last.

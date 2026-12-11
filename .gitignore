@@ -32,3 +32,6 @@ Thumbs.db
 
 # Claude Code: local-only settings
 .claude/settings.local.json
+
+# Experiment runs (dstk run): local results, never committed
+runs/
