@@ -3,6 +3,8 @@
   dstk check config.yaml          load the data and run the data checks
   dstk features config.yaml       build the configured features and leakage-test each one
   dstk folds config.yaml          show the sealed test set and the cross-validation folds
+  dstk run config.yaml            cross-validate the configured models and save each run
+  dstk runs config.yaml           the leaderboard of saved runs, with the luck hurdle
   dstk demo regression out.parquet  write a demo dataset (and a config next to it)
 
 Later build steps add `run`, `dashboard` and `new`.
@@ -14,7 +16,7 @@ from pathlib import Path
 
 import yaml
 
-from dstk import __version__
+from dstk._version import __version__
 from dstk.checks import run_checks
 from dstk.config import load_config
 from dstk.loaders import load_data
@@ -85,13 +87,98 @@ def cmd_folds(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt(v) -> str:
+    return "-" if v is None or (isinstance(v, float) and v != v) else f"{v:.4g}"
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from dstk.metrics import hurdle_z
+    from dstk.run import reproduce, run_models
+    from dstk.store import RunStore
+
+    cfg = load_config(args.config)
+    if args.reproduce:
+        r = reproduce(cfg, args.reproduce)
+        verdict = "MATCHES" if r["matches"] else "DIFFERS"
+        print(f"reproduce {r['run']}: {verdict}")
+        print(
+            f"  {r['metric']}: was {_fmt(r['was'])}, now {_fmt(r['now'])}; "
+            f"max prediction difference {r['max_abs_pred_diff']:.3g}; "
+            f"same data: {'yes' if r['data_same'] else 'NO'}"
+        )
+        print(f"  saved as {r['check']} (a check, not a trial)")
+        return 0 if r["matches"] else 1
+    models = args.models.split(",") if args.models else None
+    results = run_models(cfg, models)
+    n = RunStore.for_config(cfg).n_trials()
+    primary = results[0].metrics["primary"]
+    print(
+        f"{cfg.project.name} ({cfg.task.value}): {len(results)} run(s), "
+        f"{results[0].meta['n_folds']} folds of {results[0].meta['validation']}"
+    )
+    print(f"  {'model':16} {primary:>9} {'95% interval':>21} {'skill z':>8}  run")
+    for r in results:
+        s, sk = r.metrics["scores"][primary], r.metrics["skill"]
+        interval = f"[{_fmt(s['low'])}, {_fmt(s['high'])}]"
+        print(f"  {r.label:16} {_fmt(s['value']):>9} {interval:>21} {_fmt(sk['z']):>8}  {r.run_id}")
+    print(
+        f"  {n} trial(s) so far: skill z must exceed {hurdle_z(n):.2f} to beat luck "
+        "(dstk runs shows who does)"
+    )
+    return 0
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    from dstk.metrics import hurdle_z
+    from dstk.store import RunStore
+
+    cfg = load_config(args.config)
+    store = RunStore.for_config(cfg)
+    board = store.leaderboard(include_checks=args.checks)
+    if board.empty:
+        print(f"no runs in {store.root}")
+        return 0
+    n = store.n_trials()
+    primary = board["metric"].iloc[0]
+    print(
+        f"{cfg.project.name}: {len(board)} run(s), {n} trial(s); "
+        f"luck hurdle: skill z > {hurdle_z(max(n, 1)):.2f}"
+    )
+    cols = [
+        "model",
+        "family",
+        primary,
+        f"{primary}_low",
+        f"{primary}_high",
+        "skill_z",
+        "p_beats_luck",
+        "beats_luck",
+        "run",
+    ]
+    shown = board.head(args.top)[cols].copy()
+    for c in cols:
+        if shown[c].dtype.kind == "f":
+            shown[c] = shown[c].map(_fmt)
+    shown["beats_luck"] = shown["beats_luck"].map({True: "yes", False: "no"})
+    print(shown.to_string(index=False))
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
-    from dstk.demo import demo_config, make_panel, make_tabular
+    from dstk.demo import (
+        demo_config,
+        diabetes_config,
+        make_diabetes,
+        make_panel,
+        make_tabular,
+    )
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.task == "panel":
         df = make_panel(seed=args.seed)
+    elif args.task == "diabetes":
+        df = make_diabetes()
     else:
         df = make_tabular(args.task, n=args.rows, seed=args.seed, leak=args.leak)
     if out.suffix.lower() == ".csv":
@@ -101,6 +188,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     cfg_path = out.with_suffix(".yaml")
     if args.task == "panel":
         cfg = demo_config("regression", out.name, name="demo-panel")
+    elif args.task == "diabetes":
+        cfg = diabetes_config(out.name)
     else:
         cfg = demo_config(args.task, out.name)
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
@@ -127,8 +216,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("config", help="path to the project's YAML config")
     s.set_defaults(func=cmd_folds)
 
+    r = sub.add_parser("run", help="cross-validate models and save each run")
+    r.add_argument("config", help="path to the project's YAML config")
+    r.add_argument("--models", help="comma-separated model names (default: the config's)")
+    r.add_argument("--reproduce", metavar="RUN", help="rerun a saved run and compare")
+    r.set_defaults(func=cmd_run)
+
+    b = sub.add_parser("runs", help="leaderboard of saved runs with the luck hurdle")
+    b.add_argument("config", help="path to the project's YAML config")
+    b.add_argument("--top", type=int, default=20)
+    b.add_argument("--checks", action="store_true", help="include reproduction checks")
+    b.set_defaults(func=cmd_runs)
+
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
-    d.add_argument("task", choices=["regression", "binary", "multiclass", "panel"])
+    d.add_argument("task", choices=["regression", "binary", "multiclass", "panel", "diabetes"])
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)
     d.add_argument("--seed", type=int, default=0)
@@ -141,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, OSError, ValueError, AssertionError) as e:
+    except (FileNotFoundError, OSError, ValueError, AssertionError, KeyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

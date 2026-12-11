@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-3)
+## Quickstart (works today: steps 1-4)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -101,6 +101,31 @@ validation:
 folds when there is a group, and stratified folds for classification. The test set is
 opened once, through `dstk.open_test_set`, which records the opening before any test
 label is read and refuses a second time.
+
+### Models and runs (step 4)
+```bash
+uv run dstk demo diabetes demo/diabetes.parquet   # scikit-learn's diabetes data (bundled)
+uv run dstk run demo/diabetes.yaml                # baselines + ridge, random forest, boosting
+uv run dstk runs demo/diabetes.yaml               # leaderboard with intervals and the luck hurdle
+uv run dstk run demo/diabetes.yaml --reproduce <run>   # rerun from the saved config; not a trial
+```
+```yaml
+models:
+  - mean                    # the null model every run is compared with
+  - ridge
+  - {model: random_forest, name: rf_shallow, params: {min_samples_leaf: 20}}
+  - {model: lightgbm, preprocess: {numeric: {impute: none}}}   # needs the `boost` extra
+run: {metric: rmse, bootstrap: 1000}
+```
+Regression models: `mean`, `single_feature`, `composite` (baselines); `ols`, `ridge`,
+`lasso`, `elastic_net`, `poisson`; `random_forest`, `extra_trees`, `hist_gb`; `lightgbm`,
+`xgboost`, `catboost` (`boost` extra); `knn`, `svm`, `mlp`.
+
+Each run goes in `runs/<time>-<model>/` with its config, out-of-fold predictions, metrics
+(RMSE, MAE, R², Spearman with bootstrap intervals, by fold), skill against the null model,
+and the model refitted on all training rows (`RunStore(...).load_model(run)`). Every scored
+run counts as a trial. A run beats luck when its skill z clears the expected best of all
+trials so far by a one-sided 95% margin.
 
 ```python
 from dstk import load_config, load_data, run_checks

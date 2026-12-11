@@ -108,3 +108,24 @@ def test_folds_reports_bad_settings(tmp_path, capsys):
     cfg.write_text(cfg.read_text() + "validation:\n  method: group\n")
     assert main(["folds", str(cfg)]) == 2
     assert "4 groups can't make 5" in capsys.readouterr().err
+
+
+def test_run_runs_and_reproduce(tmp_path, capsys):
+    import yaml
+
+    data = tmp_path / "diabetes.parquet"
+    assert main(["demo", "diabetes", str(data)]) == 0
+    cfg = data.with_suffix(".yaml")
+    raw = yaml.safe_load(cfg.read_text())
+    raw["run"] = {"bootstrap": 50}
+    cfg.write_text(yaml.safe_dump(raw))
+    assert main(["run", str(cfg), "--models", "mean,ridge"]) == 0
+    out = capsys.readouterr().out
+    assert "2 run(s)" in out and "2 trial(s) so far" in out
+    assert main(["runs", str(cfg)]) == 0
+    board = capsys.readouterr().out
+    assert board.index("ridge") < board.index("mean") and "yes" in board
+    run_id = next(p.name for p in (tmp_path / "runs").iterdir() if p.name.endswith("-ridge"))
+    assert main(["run", str(cfg), "--reproduce", run_id]) == 0
+    assert "MATCHES" in capsys.readouterr().out
+    assert main(["run", str(cfg), "--models", "magic"]) == 2

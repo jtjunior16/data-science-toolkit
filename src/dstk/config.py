@@ -295,6 +295,27 @@ class ValidationConfig(_Strict):
         return self
 
 
+class ModelEntry(_Strict):
+    """One model to run: a registered model, its settings and an optional preprocess override."""
+
+    model: str
+    name: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    preprocess: dict[str, Any] | None = None
+
+    @property
+    def label(self) -> str:
+        return self.name or self.model
+
+
+class RunConfig(_Strict):
+    dir: str = "runs"
+    metric: str | None = None  # primary metric; default depends on the task
+    bootstrap: int = Field(1000, ge=0)
+    alpha: float = Field(0.05, gt=0, lt=1)
+    save_model: bool = True
+
+
 class ProjectInfo(_Strict):
     name: str
     description: str = ""
@@ -309,8 +330,18 @@ class Config(_Strict):
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
+    models: list[ModelEntry] | None = None
+    run: RunConfig = Field(default_factory=RunConfig)
     seed: int = 0
     base_dir: Path = Field(default=Path("."), exclude=True)
+
+    @field_validator("models", mode="before")
+    @classmethod
+    def _model_names(cls, v: Any) -> Any:
+        """`- ridge` is shorthand for `- {model: ridge}`."""
+        if isinstance(v, list):
+            return [{"model": m} if isinstance(m, str) else m for m in v]
+        return v
 
     @field_validator("task", mode="before")
     @classmethod
@@ -339,6 +370,9 @@ class Config(_Strict):
                 raise ValueError("time-based validation and test settings need dataset.time")
         if v.method in ("group", "stratified_group") and not d.group:
             raise ValueError(f"validation.method {v.method} needs dataset.group")
+        labels = [m.label for m in self.models or []]
+        if len(labels) != len(set(labels)):
+            raise ValueError("two models have the same name; give one a `name`")
         if self.preprocess.categorical.encode == "target" and not task.supervised:
             raise ValueError("target encoding needs a target; this task is unsupervised")
         return self

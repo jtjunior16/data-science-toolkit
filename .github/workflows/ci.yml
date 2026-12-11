@@ -34,7 +34,7 @@ jobs:
           git diff --name-only "$BASE...HEAD" | grep -qx STATUS.md || { echo "::error::This PR doesn't update STATUS.md. Update it on the branch, written as it will read after the merge (universal-rules §4), or add the skip-status label."; exit 1; }
 
       - name: Install project
-        run: uv sync --locked
+        run: uv sync --locked --all-extras   # optional model libraries are tested too
 
       - name: Secret scan (gitleaks, same config as local hooks)
         run: uv run pre-commit run gitleaks --all-files

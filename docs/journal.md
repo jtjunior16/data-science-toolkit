@@ -2,6 +2,10 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 4: model registry (`dstk.models`: 17 regression models including 3 baselines), metrics with cluster bootstrap and the luck hurdle (`dstk.metrics`), the experiment store (`dstk.store`), the run engine (`dstk.run`), `dstk run` / `dstk runs` / `--reproduce`, and the diabetes demo. 194 tests.
+- Diabetes demo, 5-fold out-of-fold RMSE: mean 78.5, ridge 53.5, catboost 54.4, extra trees 55.1, random forest 55.8, hist_gb 58.8. Linear models win on 442 rows, as expected.
+- Reproduction checks match exactly for ridge, and to 1.7e-13 for the random forest (parallel tree summation order).
+- `from dstk import __version__` inside a submodule made a circular import once the package root imported the run engine; the version now lives in `dstk._version`.
 - Step 3: `dstk.splits` (random, stratified, group, stratified-group, walk-forward by period or equal blocks with purge/embargo and rolling windows, forecast backtest with horizon steps, nested inner splits, `validate_folds`), `dstk.sealed` (train/test/gap labels, run-once guard), `dstk folds`. 153 tests.
 - pytest tries to collect any class named Test*, including ones a project imports from a library, so the guard classes are `SealedGuard` and `SealedTestAlreadyOpened`.
 - The 600-row demo has only 4 groups; asking for 5 group folds now gives a clear message instead of scikit-learn's.
