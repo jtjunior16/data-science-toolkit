@@ -191,6 +191,20 @@ explain: {permutation: true, repeats: 3, shap: auto, shap_rows: 100, background_
 models:
   - {model: ridge, name: ridge_top10, select: 10}
 ```
+**Speed.** SHAP is the slow part of a run. On breast cancer the six default models take about
+2m15s with SHAP and about 30s without. Tree regressors and scikit-learn's random forest and
+extra trees classifiers use fast exact tree SHAP; every other model uses SHAP's slower
+model-agnostic method.
+
+| `explain.shap` | What happens |
+|---|---|
+| `auto` (default) | SHAP runs if the `explain` extra is installed, and is skipped quietly if not. |
+| `on` | SHAP always runs; the run stops with an install hint if the extra is missing. |
+| `off` | No SHAP. Permutation importance still runs unless `permutation: false`. |
+
+To speed runs up, set `shap: off` while iterating, or lower `shap_rows` (rows explained) and
+`background_rows` (rows SHAP averages over).
+
 The dashboard gains a **Features** page (screen, importance across runs) and an
 **Explainability** page (permutation importance, mean |SHAP|, dependence plots, and why one
 row got its prediction).

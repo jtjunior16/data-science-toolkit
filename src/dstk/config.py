@@ -334,7 +334,9 @@ class ExplainConfig(_Strict):
 
     permutation: bool = True
     repeats: int = Field(3, ge=1)  # shuffles per feature per fold
-    shap: Literal["auto", "on", "off"] = "auto"  # auto: when the `explain` extra is installed
+    # SHAP is the slow part of a run. auto: run it if the `explain` extra is installed, skip it
+    # if not; on: always run it (stop with an install hint if missing); off: never run it.
+    shap: Literal["auto", "on", "off"] = "auto"
     shap_rows: int = Field(100, ge=10)  # training rows explained
     background_rows: int = Field(50, ge=10)  # rows SHAP averages over
 
