@@ -5,7 +5,9 @@ Colour follows a fixed role, the same in every view:
   (blue, orange, aqua, yellow), at most four, assigned by the order the runs were picked.
   Colour follows the run, never its rank.
 - references (null model, the diagonal of a perfect model, the luck hurdle, zero): grey.
-- magnitude (confusion shares): one blue ramp, light to dark.
+- magnitude (confusion shares, importance): one blue ramp, light to dark.
+- signed values (signal, correlation, SHAP contributions): diverging blue (positive) and red
+  (negative) with a grey midpoint at zero.
 
 Palette: the data-viz skill's validated reference instance (its light and dark steps, slots
 1-4). Scatter-type charts show at most three series (the all-pairs limit). Marks are thin
@@ -23,6 +25,9 @@ LIGHT = {
     "series": ["#257de0", "#f47230", "#00b894", "#f2a600"],
     "reference": "#8a8a8a",
     "ramp": ["#f2f7fd", "#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#0f4a96"],
+    "positive": "#257de0",
+    "negative": "#ec4647",
+    "neutral": "#efefef",
     "grid": "#e7e7e7",
     "axis": "#c2c2c2",
     "text": "#191919",
@@ -34,6 +39,9 @@ DARK = {
     "series": ["#338ced", "#e76624", "#00a888", "#d28e05"],
     "reference": "#9c9c9c",
     "ramp": ["#1f2633", "#0e3d7e", "#1757ac", "#2370cd", "#519ced", "#9dc8f7"],
+    "positive": "#338ced",
+    "negative": "#eb6263",
+    "neutral": "#383838",
     "grid": "#303030",
     "axis": "#474747",
     "text": "#efefef",
@@ -482,3 +490,186 @@ def trials_chart(trials: pd.DataFrame, dark=False):
         ]
     )
     return _layout(fig, "Skill z of every trial, and the luck hurdle after each", p, "Trial", "z")
+
+
+# --- features and explanations ------------------------------------------------------------------
+def _diverging(p: dict) -> list:
+    return [[0, p["negative"]], [0.5, p["neutral"]], [1, p["positive"]]]
+
+
+def importance_bars(
+    df: pd.DataFrame,
+    value: str,
+    title: str,
+    error: str | None = None,
+    signed: bool = False,
+    top: int = 20,
+    dark=False,
+):
+    """Horizontal bars, biggest at the top. Signed values: blue positive, red negative."""
+    p = palette(dark)
+    d = df.head(top).iloc[::-1]
+    vals = d[value].to_numpy(dtype=float)
+    colors = (
+        [p["positive"] if v >= 0 else p["negative"] for v in np.nan_to_num(vals)]
+        if signed
+        else p["series"][0]
+    )
+    err = (
+        {
+            "type": "data",
+            "array": d[error].fillna(0).to_numpy(),
+            "color": p["muted"],
+            "thickness": 1.5,
+            "width": 0,
+        }
+        if error
+        else None
+    )
+    fig = go.Figure(
+        go.Bar(
+            x=vals,
+            y=d["feature"],
+            orientation="h",
+            marker={"color": colors},
+            error_x=err,
+            hovertemplate=(
+                f"%{{y}}<br>{label(value)} %{{x:.4g}}"
+                + (f"<br>{label(error)} %{{error_x.array:.3g}}" if error else "")
+                + "<extra></extra>"
+            ),
+        )
+    )
+    fig.update_layout(bargap=0.25)
+    fig.add_vline(x=0, line={"color": p["axis"], "width": 1})
+    return _layout(fig, title, p, label(value), height=max(260, 24 * len(d) + 130))
+
+
+def signal_heatmap(
+    long: pd.DataFrame, column: str, features: list[str], signed: bool, title: str, dark=False
+):
+    """Features (rows) by fold or period (columns)."""
+    p = palette(dark)
+    wide = long.pivot(index="feature", columns=column, values="signal").reindex(features)
+    z = wide.to_numpy(dtype=float)
+    if signed:
+        lim = float(np.nanmax(np.abs(z))) if np.isfinite(z).any() else 1.0
+        scale, zmin, zmax = _diverging(p), -lim, lim
+    else:
+        ramp = p["ramp"]
+        scale = [[i / (len(ramp) - 1), c] for i, c in enumerate(ramp)]
+        zmin, zmax = 0.0, float(np.nanmax(z)) if np.isfinite(z).any() else 1.0
+    fig = go.Figure(
+        go.Heatmap(
+            z=z,
+            x=[str(c) for c in wide.columns],
+            y=list(wide.index),
+            colorscale=scale,
+            zmin=zmin,
+            zmax=zmax,
+            xgap=2,
+            ygap=2,
+            colorbar={"title": {"text": "Signal"}},
+            hovertemplate=f"%{{y}}<br>{label(column)} %{{x}}<br>Signal %{{z:.3f}}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    return _layout(fig, title, p, label(column), height=max(260, 22 * len(features) + 140))
+
+
+def period_lines(long: pd.DataFrame, features: list[str], dark=False):
+    p = palette(dark)
+    fig = go.Figure()
+    for i, f in enumerate(features[:MAX_COMPARE]):
+        d = long[long["feature"] == f]
+        fig.add_trace(
+            go.Scatter(
+                x=d["period"],
+                y=d["signal"],
+                mode="lines+markers",
+                name=f,
+                line={"color": p["series"][i], "width": 2},
+                marker={"size": 8},
+                hovertemplate=f"{f}<br>%{{x}}<br>Signal %{{y:.3f}}<extra></extra>",
+            )
+        )
+    fig.add_hline(y=0, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    return _layout(fig, "Signal by period (dotted: none)", p, "Period", "Signal")
+
+
+def correlation_heatmap(long: pd.DataFrame, dark=False):
+    p = palette(dark)
+    feats = list(dict.fromkeys(long["feature_a"]))
+    wide = long.pivot(index="feature_a", columns="feature_b", values="correlation")
+    wide = wide.reindex(index=feats, columns=feats)
+    fig = go.Figure(
+        go.Heatmap(
+            z=wide.to_numpy(dtype=float),
+            x=feats,
+            y=feats,
+            colorscale=_diverging(p),
+            zmin=-1,
+            zmax=1,
+            xgap=1,
+            ygap=1,
+            colorbar={"title": {"text": "Spearman"}},
+            hovertemplate="%{y} / %{x}<br>Spearman %{z:.2f}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(tickangle=-45)
+    return _layout(
+        fig, "Rank correlation between numeric features", p, height=max(360, 18 * len(feats) + 200)
+    )
+
+
+def dependence_chart(
+    values: pd.Series, feature_values: pd.Series, feature: str, units: str, dark=False
+):
+    """SHAP value of one feature against its value: how the feature moves predictions."""
+    p = palette(dark)
+    numeric = pd.api.types.is_numeric_dtype(feature_values)
+    x = feature_values if numeric else feature_values.astype(str)
+    fig = go.Figure(
+        go.Scatter(
+            x=x,
+            y=values,
+            mode="markers",
+            marker={
+                "size": 8,
+                "color": p["series"][0],
+                "opacity": 0.6,
+                "line": {"width": 1, "color": p["hover_bg"]},
+            },
+            hovertemplate=f"{feature} %{{x}}<br>SHAP %{{y:.4g}}<extra></extra>",
+        )
+    )
+    fig.add_hline(y=0, line={"color": p["reference"], "width": 1.5, "dash": "dot"})
+    if not numeric:
+        fig.update_xaxes(type="category")
+    return _layout(
+        fig, f"How {feature} moves the prediction (SHAP, {units})", p, feature, "SHAP value"
+    )
+
+
+def contributions_chart(rows: pd.DataFrame, base: float, prediction: float, units: str, dark=False):
+    """One row's SHAP contributions: blue pushes the prediction up, red pushes it down."""
+    p = palette(dark)
+    d = rows.iloc[::-1]
+    colors = [p["positive"] if v >= 0 else p["negative"] for v in d["contribution"]]
+    names = [
+        f"{f} = {v}" if v else f for f, v in zip(d["feature"], d["feature_value"], strict=True)
+    ]
+    fig = go.Figure(
+        go.Bar(
+            x=d["contribution"],
+            y=names,
+            orientation="h",
+            marker={"color": colors},
+            hovertemplate="%{y}<br>Contribution %{x:+.4g}<extra></extra>",
+        )
+    )
+    fig.add_vline(x=0, line={"color": p["axis"], "width": 1})
+    fig.update_layout(bargap=0.25)
+    title = f"This row: average {base:.3g} + contributions = prediction {prediction:.3g}"
+    return _layout(fig, title, p, f"Contribution ({units})", height=max(260, 26 * len(d) + 130))

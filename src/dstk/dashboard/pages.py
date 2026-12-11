@@ -194,6 +194,157 @@ def compare(project: d.Project) -> None:
     )
 
 
+# --- Features -----------------------------------------------------------------------------------
+def features(project: d.Project) -> None:
+    st.title("Features")
+    res = d.screen_result(project)
+    if res is None:
+        st.info("No feature screen yet. Run `dstk screen config.yaml`.")
+    else:
+        _screen_section(project, res)
+    st.subheader("Importance across runs")
+    st.caption(tip("importance"))
+    board = _board(project)
+    wide = d.importance_across_runs(project, list(board["run"])) if not board.empty else None
+    if wide is None or wide.empty:
+        st.caption("No runs with permutation importance yet.")
+    else:
+        table(
+            wide,
+            {c: f"Permutation importance in {c}." for c in wide.columns if c != "feature"},
+            width="stretch",
+        )
+
+
+def _screen_section(project, res) -> None:
+    from dstk.screen import correlated_pairs, signed
+
+    m = res.meta
+    st.caption(
+        f"Training rows only ({m['rows']:,}), {m['folds']} folds. Signal: "
+        f"{m['signal_kinds']['numeric']} for numeric features, "
+        f"{m['signal_kinds']['categorical']} for categorical ones. Picking features from this "
+        "and scoring on the same rows is mild lookahead: prefer `select:` on a model."
+    )
+    summary = res.summary
+    any_signed = any(signed(project.task, t == "categorical") for t in summary["type"])
+    dark = is_dark()
+    chart(
+        charts.importance_bars(
+            summary,
+            "signal",
+            "Each feature's signal on all training rows (error bars: spread across folds)",
+            error="signal_std",
+            signed=any_signed,
+            dark=dark,
+        ),
+        summary[["feature", "type", "signal", "signal_std"]],
+    )
+    top = list(summary["feature"].head(25))
+    chart(
+        charts.signal_heatmap(
+            res.by_fold, "fold", top, any_signed, "Signal in each fold's validation rows", dark
+        ),
+        res.by_fold,
+    )
+    if not res.by_period.empty:
+        picked = st.multiselect(
+            f"Features to follow by {m['period']} (up to 4)",
+            list(summary["feature"]),
+            default=top[:2],
+            max_selections=4,
+        )
+        if picked:
+            data = res.by_period[res.by_period["feature"].isin(picked)]
+            chart(charts.period_lines(res.by_period, picked, dark), data)
+    st.subheader("Screen")
+    table(summary, width="stretch")
+    if not res.correlation.empty:
+        chart(charts.correlation_heatmap(res.correlation, dark), res.correlation)
+        pairs = correlated_pairs(res)
+        if len(pairs):
+            st.caption(f"{len(pairs)} pair(s) with |Spearman| >= 0.8:")
+            table(pairs, width="stretch")
+
+
+# --- Explainability ------------------------------------------------------------------------------
+def explain(project: d.Project) -> None:
+    st.title("Explainability")
+    board = _board(project)
+    if board.empty:
+        st.info(NO_RUNS)
+        return
+    runs = list(board["run"])
+    run_id = st.selectbox("Run", runs, format_func=lambda r: run_label(project, r))
+    dark = is_dark()
+    perm = d.explanation(project, run_id, "permutation")
+    st.subheader("Permutation importance")
+    st.caption(tip("importance"))
+    if perm is None:
+        st.caption("This run has no permutation importance (explain.permutation: false).")
+    else:
+        chart(
+            charts.importance_bars(
+                perm,
+                "importance",
+                "How much worse the model gets when "
+                "each feature is shuffled (error bars: spread across "
+                "folds)",
+                error="importance_std",
+                signed=True,
+                dark=dark,
+            ),
+            perm,
+        )
+    info = d.shap_info(project, run_id)
+    st.subheader("SHAP")
+    if not info:
+        st.caption(
+            "This run has no SHAP values: install the `explain` extra "
+            "(`data-science-toolkit[explain]`) and rerun."
+        )
+        return
+    st.caption(
+        f"{tip('shap_value')} Computed with {info['method']} SHAP on {info['rows']} "
+        f"training rows, in {info['units']}."
+    )
+    values = d.explanation(project, run_id, "shap_values")
+    data = d.explanation(project, run_id, "shap_data")
+    imp = d.explanation(project, run_id, "shap_importance")
+    chart(
+        charts.importance_bars(
+            imp,
+            "mean_abs_shap",
+            "Average size of each feature's effect on the prediction (mean |SHAP|)",
+            dark=dark,
+        ),
+        imp,
+    )
+    classes = sorted(values["class"].unique()) if "class" in values else [None]
+    cls = st.selectbox("Class", classes) if len(classes) > 1 else classes[0]
+    v = values[values["class"] == cls] if cls is not None else values
+    feats = list(imp["feature"])
+    c1, c2 = st.columns(2)
+    feature = c1.selectbox(
+        "Feature", feats, help="Dependence: SHAP value against the feature's value."
+    )
+    merged = v[["row_id", feature]].merge(
+        data[["row_id", feature]], on="row_id", suffixes=("_shap", "")
+    )
+    chart(
+        charts.dependence_chart(
+            merged[f"{feature}_shap"], merged[feature], feature, info["units"], dark
+        ),
+        merged.rename(columns={f"{feature}_shap": "shap_value", feature: "feature_value"}),
+    )
+    row = c2.selectbox("Row", list(v["row_id"]), help="Explain one row's prediction.")
+    rows = d.row_contributions(values, data, row, cls)
+    key = str(cls) if cls is not None else next(iter(info["base"]))
+    base = info["base"].get(key, next(iter(info["base"].values())))
+    pred = base + v[v["row_id"] == row][feats].iloc[0].sum()
+    chart(charts.contributions_chart(rows, base, pred, info["units"], dark), rows)
+
+
 # --- Integrity ----------------------------------------------------------------------------------
 def integrity(project: d.Project) -> None:
     st.title("Integrity")
@@ -247,6 +398,7 @@ GROUPS = {
     "metric": "Metrics",
     "run": "Run fields",
     "validation": "Validation",
+    "features": "Features and explanations",
     "integrity": "Integrity",
     "chart": "Chart terms",
 }
@@ -274,6 +426,8 @@ PAGES = {
     "leaderboard": ("Leaderboard", leaderboard),
     "detail": ("Model detail", detail),
     "compare": ("Compare", compare),
+    "features": ("Features", features),
+    "explain": ("Explainability", explain),
     "integrity": ("Integrity", integrity),
     "glossary": ("Glossary", glossary),
 }

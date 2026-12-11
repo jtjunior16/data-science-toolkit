@@ -20,6 +20,7 @@ def project(tmp_path, raw: dict, df) -> Config:
     df.to_parquet(tmp_path / "data.parquet", index=False)
     raw = {**raw, "data": {"path": "data.parquet"}}
     raw.setdefault("run", {})["bootstrap"] = 100
+    raw.setdefault("explain", {"repeats": 1, "shap_rows": 20, "background_rows": 10})
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(raw))
     return load_config(tmp_path / "config.yaml")
 
@@ -245,3 +246,38 @@ def test_class_weights_on_a_model_without_them_fail_clearly(cancer):
     cancer.classification.class_weight = "balanced"
     with pytest.raises(ValueError, match="use classification.resample"):
         run_models(cancer, ["knn"])
+
+
+# --- explanations and selection -------------------------------------------------------------
+def test_runs_save_explanations(diabetes):
+    pytest.importorskip("shap")
+    (r,) = run_models(diabetes, ["ridge"])
+    store = RunStore.for_config(diabetes)
+    perm = store.explanation(r.run_id, "permutation")
+    assert set(perm["feature"]) == set(r.meta["features"])
+    assert perm["feature"].iloc[0] in {"ltg", "bmi"}  # the known strongest predictors
+    assert len(store.explanation(r.run_id, "permutation_by_fold")) == 10 * r.meta["n_folds"]
+    assert len(store.explanation(r.run_id, "shap_values")) == 20
+    assert r.meta["explain"]["shap"]["method"] == "permutation"
+    check = reproduce(diabetes, r.run_id)
+    assert store.explanation(check["check"], "permutation") is None  # checks don't explain
+
+
+def test_explanations_can_be_turned_off(tmp_path):
+    raw = diabetes_config("data.parquet") | {"explain": {"permutation": False, "shap": "off"}}
+    cfg = project(tmp_path, raw, make_diabetes())
+    (r,) = run_models(cfg, ["ridge"])
+    assert RunStore.for_config(cfg).explanation(r.run_id, "permutation") is None
+    assert r.meta["explain"] == {"permutation": False, "shap": None}
+
+
+def test_selection_happens_inside_folds(tmp_path):
+    raw = diabetes_config("data.parquet") | {
+        "models": [{"model": "ridge", "name": "ridge_top3", "select": 3}],
+        "explain": {"shap": "off", "permutation": False},
+    }
+    cfg = project(tmp_path, raw, make_diabetes())
+    (r,) = run_models(cfg)
+    bundle = RunStore.for_config(cfg).load_model(r.run_id)
+    assert len(bundle["pipeline"].named_steps["select"].selected_) == 3
+    assert r.metrics["scores"]["rmse"]["value"] < 65

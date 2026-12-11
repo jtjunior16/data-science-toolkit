@@ -19,14 +19,21 @@ from dstk.glossary import TERMS, missing, tip  # noqa: E402
 from dstk.metrics import METRICS  # noqa: E402
 from dstk.run import reproduce, run_models  # noqa: E402
 
-PAGES = ["leaderboard", "detail", "compare", "integrity", "glossary"]
+PAGES = ["leaderboard", "detail", "compare", "features", "explain", "integrity", "glossary"]
 FAST = {"bootstrap": 50}
+FAST_EXPLAIN = {"repeats": 1, "shap_rows": 20, "background_rows": 10}
 
 
 def _project(root, raw, df, models):
     root.mkdir()
     df.to_parquet(root / "data.parquet", index=False)
-    raw = {**raw, "data": {"path": "data.parquet"}, "run": FAST, "models": models}
+    raw = {
+        **raw,
+        "data": {"path": "data.parquet"},
+        "run": FAST,
+        "models": models,
+        "explain": FAST_EXPLAIN,
+    }
     (root / "config.yaml").write_text(yaml.safe_dump(raw))
     return root / "config.yaml"
 
@@ -60,6 +67,10 @@ def projects(tmp_path_factory):
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
+        from dstk.run import prepare
+        from dstk.screen import save, screen
+
+        save(screen(prepare(cfg)), d.RunStore.for_config(cfg).root)
         if path.parent.name == "diabetes":
             reproduce(cfg, results[1].run_id)
             docs = path.parent / "docs"
@@ -86,7 +97,7 @@ def test_every_page_renders(projects, monkeypatch, name, page):
     monkeypatch.setenv("DSTK_PAGE", page)
     at = AppTest.from_function(_page_script, default_timeout=120).run()
     assert not at.exception, [e.value for e in at.exception]
-    if page in ("leaderboard", "detail", "compare", "integrity"):
+    if page in ("leaderboard", "detail", "compare", "features", "explain", "integrity"):
         assert len(at.get("plotly_chart")) >= 1
 
 
@@ -103,7 +114,7 @@ def test_pages_say_when_there_are_no_runs(tmp_path, monkeypatch):
         tmp_path / "empty", bundled_config("wine", "data.parquet"), BUNDLED["wine"](), ["majority"]
     )
     monkeypatch.setenv("DSTK_CONFIG", str(path))
-    for page in PAGES[:4]:
+    for page in ("leaderboard", "detail", "compare", "explain", "integrity"):
         monkeypatch.setenv("DSTK_PAGE", page)
         at = AppTest.from_function(_page_script, default_timeout=60).run()
         assert not at.exception and at.info, page
@@ -143,6 +154,19 @@ def _shown_columns(project: d.Project) -> set[str]:
     shown |= set(d.compare_scores(project, runs[:2]).columns)
     shown |= set(d.compare_folds(project, runs[:2], p).columns)
     shown |= set(d.paired_difference(project, runs[0], runs[1], p, samples=20))
+    from dstk.screen import correlated_pairs
+
+    res = d.screen_result(project)
+    for frame in (res.summary, res.by_fold, res.by_period, res.correlation, correlated_pairs(res)):
+        shown |= set(frame.columns)
+    shown |= {"importance"}
+    for name in ("permutation", "shap_importance"):
+        shown |= set(d.explanation(project, runs[1], name).columns)
+    values = d.explanation(project, runs[1], "shap_values")
+    data = d.explanation(project, runs[1], "shap_data")
+    cls = values["class"].iloc[0] if "class" in values else None
+    shown |= set(d.row_contributions(values, data, values["row_id"].iloc[0], cls).columns)
+    shown |= {"row_id", "shap_value", "feature_value"}  # dependence chart table
     return shown - {project.cfg.dataset.time}  # the dataset's own time column
 
 

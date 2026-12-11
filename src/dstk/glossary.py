@@ -158,6 +158,87 @@ _INTEGRITY = {
     "trial": Term("Trial", "Order in which scored runs finished.", group="integrity"),
 }
 
+_FEATURES = {
+    "feature": Term("Feature", "An input column the model uses.", group="features"),
+    "type": Term("Type", "numeric or categorical.", group="features"),
+    "missing": Term(
+        "Missing", "Share of training rows where the feature is missing.", group="features"
+    ),
+    "signal": Term(
+        "Signal",
+        "One feature's association with the target, on its own: Spearman correlation (numeric "
+        "target), 2*AUC - 1 (binary; positive = higher values go with the positive class), or "
+        "the share of variance explained (multiclass, categorical features; 0 to 1).",
+        "Near 0 = no association by itself (it may still help alongside others).",
+        group="features",
+    ),
+    "signal_mean": Term(
+        "Signal (fold mean)", "Average signal over the folds' validation rows.", group="features"
+    ),
+    "signal_std": Term(
+        "Signal spread", "Standard deviation of the signal across folds.", group="features"
+    ),
+    "sign_consistency": Term(
+        "Sign consistency",
+        "Share of folds where the signal has the same sign as on all training rows.",
+        "1 = the direction never flips; around 0.5 = it is a coin toss.",
+        group="features",
+    ),
+    "t_stat": Term(
+        "t-stat", "Fold mean of the signal divided by its standard error.", group="features"
+    ),
+    "cluster": Term(
+        "Cluster",
+        "Numeric features with |Spearman| of at least 0.8 share a cluster number; blank = none.",
+        "Features in one cluster carry much the same information.",
+        group="features",
+    ),
+    "vif": Term(
+        "VIF",
+        "Variance inflation factor: 1 / (1 - R²) of the feature regressed on all the others.",
+        "Above about 10 the feature is mostly explained by the others.",
+        group="features",
+    ),
+    "period": Term(
+        "Period", "A year, quarter or month of the data's time column.", group="features"
+    ),
+    "feature_a": Term("Feature A", "First feature of a pair.", group="features"),
+    "feature_b": Term("Feature B", "Second feature of a pair.", group="features"),
+    "correlation": Term(
+        "Correlation", "Spearman rank correlation between the two features.", group="features"
+    ),
+    "importance": Term(
+        "Permutation importance",
+        "How much worse the primary metric gets, out of fold, when one feature's values are "
+        "shuffled (averaged over repeats and folds).",
+        "Positive = the model relies on it; about 0 = it doesn't; negative = noise.",
+        group="features",
+    ),
+    "importance_std": Term(
+        "Importance spread",
+        "Standard deviation of permutation importance across folds.",
+        group="features",
+    ),
+    "folds_positive": Term(
+        "Folds positive", "Share of folds where shuffling the feature hurt.", group="features"
+    ),
+    "mean_abs_shap": Term(
+        "Mean |SHAP|",
+        "Average size of a feature's SHAP value: how far it typically moves a prediction.",
+        group="features",
+    ),
+    "shap_value": Term(
+        "SHAP value",
+        "How much a feature moved one row's prediction away from the average prediction; a "
+        "row's SHAP values add up to its prediction minus the average.",
+        group="features",
+    ),
+    "feature_value": Term("Feature value", "The feature's value in the row.", group="features"),
+    "contribution": Term(
+        "Contribution", "The feature's SHAP value for this row.", group="features"
+    ),
+}
+
 _CHART = {
     "row_id": Term("Row id", "The row's id column from the dataset contract.", group="chart"),
     "y_label": Term("Actual label", "The row's true class, as written in the data.", group="chart"),
@@ -244,6 +325,7 @@ TERMS: dict[str, Term] = {
     **_RUN,
     **_VALIDATION,
     **_INTEGRITY,
+    **_FEATURES,
     **_CHART,
     **{
         name: Term(_METRIC_LABELS.get(name, name), m.definition, group="metric")

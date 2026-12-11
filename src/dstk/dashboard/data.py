@@ -272,3 +272,66 @@ def decisions(project: Project) -> list[Decision]:
         date, title = (m.group(1), m.group(2)) if m else ("", head.strip())
         out.append(Decision(date, title, body.strip()))
     return out
+
+
+# --- features and explanations ------------------------------------------------------------------
+def screen_result(project: Project):
+    from dstk.screen import load
+
+    return load(project.store.root)
+
+
+def explanation(project: Project, run_id: str, name: str) -> pd.DataFrame | None:
+    return project.store.explanation(run_id, name)
+
+
+def shap_info(project: Project, run_id: str) -> dict | None:
+    return (project.store.meta(run_id).get("explain") or {}).get("shap")
+
+
+def importance_across_runs(project: Project, run_ids: list[str], top: int = 15) -> pd.DataFrame:
+    """Permutation importance of each feature in each run (features x runs, top by mean)."""
+    cols = {}
+    for r in run_ids:
+        perm = project.store.explanation(r, "permutation")
+        if perm is not None:
+            cols[project.store.meta(r)["label"]] = perm.set_index("feature")["importance"]
+    if not cols:
+        return pd.DataFrame()
+    wide = pd.DataFrame(cols)
+    wide = wide.loc[wide.mean(axis=1).sort_values(ascending=False).index[:top]]
+    return wide.rename_axis("feature").reset_index()
+
+
+def row_contributions(
+    values: pd.DataFrame, data: pd.DataFrame, row_id, cls: str | None = None, top: int = 12
+) -> pd.DataFrame:
+    """One explained row: feature, feature_value, contribution (biggest |contribution| first),
+    with the rest summed into 'other features'."""
+    v = values[values["row_id"] == row_id]
+    if cls is not None and "class" in v:
+        v = v[v["class"] == cls]
+    feats = [c for c in values.columns if c not in ("row_id", "class")]
+    contrib = v[feats].iloc[0]
+    raw = data[data["row_id"] == row_id][feats].iloc[0]
+    df = pd.DataFrame(
+        {
+            "feature": feats,
+            "feature_value": raw.astype(str).to_numpy(),
+            "contribution": contrib.to_numpy(dtype=float),
+        }
+    )
+    df = df.reindex(df["contribution"].abs().sort_values(ascending=False).index)
+    head, rest = df.iloc[:top], df.iloc[top:]
+    if len(rest):
+        other = pd.DataFrame(
+            [
+                {
+                    "feature": f"other features ({len(rest)})",
+                    "feature_value": "",
+                    "contribution": rest["contribution"].sum(),
+                }
+            ]
+        )
+        head = pd.concat([head, other], ignore_index=True)
+    return head.reset_index(drop=True)

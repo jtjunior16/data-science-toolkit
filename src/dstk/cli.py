@@ -3,6 +3,7 @@
   dstk check config.yaml          load the data and run the data checks
   dstk features config.yaml       build the configured features and leakage-test each one
   dstk folds config.yaml          show the sealed test set and the cross-validation folds
+  dstk screen config.yaml         screen features: signal by fold and period, overlap, VIF
   dstk run config.yaml            cross-validate the configured models and save each run
   dstk runs config.yaml           the leaderboard of saved runs, with the luck hurdle
   dstk dashboard config.yaml      open the local dashboard (needs the `dashboard` extra)
@@ -195,6 +196,39 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return subprocess.call(cmd)
 
 
+def cmd_screen(args: argparse.Namespace) -> int:
+    from dstk.run import prepare
+    from dstk.screen import correlated_pairs, save, screen
+    from dstk.store import RunStore
+
+    cfg = load_config(args.config)
+    result = screen(prepare(cfg))
+    folder = save(result, RunStore.for_config(cfg).root)
+    m = result.meta
+    print(
+        f"{cfg.project.name}: {len(result.summary)} features screened on {m['rows']:,} "
+        f"train rows, {m['folds']} folds (signal: {m['signal_kinds']['numeric']})"
+    )
+    cols = ["feature", "type", "signal", "signal_std", "sign_consistency", "cluster", "vif"]
+    shown = result.summary.head(args.top)[cols].copy()
+    for c in ("signal", "signal_std", "sign_consistency", "vif"):
+        shown[c] = shown[c].map(_fmt)
+    print(shown.to_string(index=False))
+    pairs = correlated_pairs(result)
+    if len(pairs):
+        print(
+            f"  {len(pairs)} pair(s) with |Spearman| >= 0.8, e.g. "
+            f"{pairs.iloc[0]['feature_a']} / {pairs.iloc[0]['feature_b']} "
+            f"({pairs.iloc[0]['correlation']:+.2f})"
+        )
+    print(f"  saved to {folder} (dashboard: Features page)")
+    print(
+        "  Picking features from this and scoring on the same rows is mild lookahead: prefer "
+        "`select:` on a model, and record manual choices in docs/decisions.md first."
+    )
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import bundled_config, demo_config, make_panel, make_tabular
 
@@ -240,6 +274,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("folds", help="show the sealed test set and the CV folds")
     s.add_argument("config", help="path to the project's YAML config")
     s.set_defaults(func=cmd_folds)
+
+    sc = sub.add_parser("screen", help="screen features (training rows only)")
+    sc.add_argument("config", help="path to the project's YAML config")
+    sc.add_argument("--top", type=int, default=20)
+    sc.set_defaults(func=cmd_screen)
 
     r = sub.add_parser("run", help="cross-validate models and save each run")
     r.add_argument("config", help="path to the project's YAML config")

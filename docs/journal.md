@@ -2,6 +2,11 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 7: `dstk.explain` (out-of-fold permutation importance, SHAP on the saved model), in-fold selection (`select: k`), `dstk.screen` and `dstk screen`, and the Features and Explainability dashboard pages. 295 tests.
+- Diabetes: permutation importance and SHAP agree on the top features (ltg, bmi, tc, bp). Breast cancer: radius, perimeter and area form one correlation cluster with VIF up to 4,408.
+- Generic SHAP on a 300-tree random forest classifier took 166s: about rows x evaluations x background rows predictions, roughly 10 million. Fixed with tree SHAP in probability units plus smaller defaults (100 rows, 50 background).
+- Multiclass CatBoost crashes inside SHAP's TreeExplainer (Windows 0xc0000374). Found with `python -X faulthandler`; boosting classifiers now skip the tree path.
+- pandas 3 copy-on-write returns read-only arrays from `DataFrame.to_numpy()`; `np.fill_diagonal` needs a copy.
 - Step 6: the dashboard (`dstk.dashboard`: data layer, Plotly charts, five Streamlit pages, `dstk dashboard`), the glossary module, reproduction verdicts saved as `reproduction.json`, `run.decisions`. 271 tests, including every page rendered with Streamlit's AppTest for four projects and a check that every shown term is defined.
 - Rendered every chart to PNG (Kaleido) and looked at it. Fixed: an equal-aspect scatter that stretched the x-axis to -200..600, a calibration curve whose 2-row bins looked as important as 200-row bins (marker size now follows rows), a title that ran off the edge, and titles clipped at the left.
 - AppTest.from_function needs the page function's source on disk; scripts piped through stdin fail.
