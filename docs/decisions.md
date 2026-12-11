@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-10: Drift check corrects PSI for sample size and requires significance
+Asked: When should the drift check warn?
+Chose: Report PSI minus its chance level, (bins - 1) * (1/n_reference + 1/n_newer), and warn only when that corrected PSI passes `drift_psi_warn` (0.1) or `drift_psi_alert` (0.25) and p < 0.01 under the chi-squared approximation (PSI / (1/n_reference + 1/n_newer) ~ chi-squared with bins - 1 degrees of freedom).
+Why: On the 600-row demo with 126 test rows, raw PSI reached 0.14-0.15 on columns drawn from the same distribution. The usual 0.1 threshold was set for large samples; without the correction every small project would see false drift alarms and learn to ignore them.
+
+## 2026-12-10: Leakage and drift checks look only at training rows' targets
+Asked: Which rows may the target-based checks read?
+Chose: Leakage red flags use only rows labelled train when a split column exists. Drift compares feature distributions only, never targets.
+Why: A sealed test set must not be looked at, even by a data check.
+
+## 2026-12-10: MIT licence
+Asked: Which licence for a public, reusable library?
+Chose: MIT.
+Why: Permissive and short, so any future project (public or private) can depend on the toolkit without licence friction. Change it before others depend on it if a different licence is preferred.
+
 ## 2026-12-10: Package name, layout and optional extras
 Asked: What is the import name, and how do projects avoid installing every heavy dependency?
 Chose: Distribution `data-science-toolkit`, import package `dstk` (src layout), CLI `data-science-toolkit` with alias `dstk`. Core dependencies are pandas, numpy, pyarrow, scikit-learn, pydantic, PyYAML. Everything heavy is an optional extra (`sql`, `boost`, `survival`, `ts`, `explain`, `tune`, `dashboard`, `all`), imported lazily.
