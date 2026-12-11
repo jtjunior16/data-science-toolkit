@@ -2,6 +2,10 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 3: `dstk.splits` (random, stratified, group, stratified-group, walk-forward by period or equal blocks with purge/embargo and rolling windows, forecast backtest with horizon steps, nested inner splits, `validate_folds`), `dstk.sealed` (train/test/gap labels, run-once guard), `dstk folds`. 153 tests.
+- pytest tries to collect any class named Test*, including ones a project imports from a library, so the guard classes are `SealedGuard` and `SealedTestAlreadyOpened`.
+- The 600-row demo has only 4 groups; asking for 5 group folds now gives a clear message instead of scikit-learn's.
+- `GroupKFold(shuffle=...)` needs scikit-learn 1.6; raised the floor.
 - Step 2: point-in-time transforms (`dstk.transforms`), the feature registry, builder and leakage test (`dstk.features`), fitted preprocessing (`dstk.preprocess`), a panel demo, and `dstk features`. 114 tests.
 - Every transform op passes the leakage test on the panel demo. Four planted leaks fail it: next period's value, a full-sample demean, a future target, and a full-sample rank.
 - scikit-learn 1.9 deprecated TargetEncoder's `shuffle`/`random_state`; we pass a KFold/StratifiedKFold splitter on 1.9+.

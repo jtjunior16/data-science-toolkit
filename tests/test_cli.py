@@ -88,3 +88,23 @@ def test_features_exits_1_on_a_leak(tmp_path, capsys):
     (tmp_path / "feats.py").write_text(FEATS.replace("def momentum", "def momentum2"))
     assert main(["features", str(cfg)]) == 1
     assert "LEAK p" in capsys.readouterr().out
+
+
+def test_folds_shows_test_set_and_folds(tmp_path, capsys):
+    data = tmp_path / "r.parquet"
+    main(["demo", "regression", str(data)])
+    cfg = data.with_suffix(".yaml")
+    cfg.write_text(cfg.read_text() + "validation:\n  period: quarter\n  horizon: 4W\n")
+    assert main(["folds", str(cfg)]) == 0
+    out = capsys.readouterr().out
+    assert "walk_forward validation, 6 fold(s)" in out
+    assert "126 test (sealed)" in out and "gap" in out and "2023Q1" in out
+
+
+def test_folds_reports_bad_settings(tmp_path, capsys):
+    data = tmp_path / "r.parquet"
+    main(["demo", "regression", str(data)])
+    cfg = data.with_suffix(".yaml")
+    cfg.write_text(cfg.read_text() + "validation:\n  method: group\n")
+    assert main(["folds", str(cfg)]) == 2
+    assert "4 groups can't make 5" in capsys.readouterr().err

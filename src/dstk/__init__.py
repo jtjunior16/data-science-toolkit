@@ -10,6 +10,8 @@ from dstk.checks import CheckReport, Finding, run_checks
 from dstk.config import Config, load_config
 from dstk.loaders import load_data
 from dstk.problem import ProblemType
+from dstk.sealed import assign_split, open_test_set
+from dstk.splits import Fold, inner_splits, make_splits
 
 try:
     __version__ = version("data-science-toolkit")
@@ -20,9 +22,14 @@ __all__ = [
     "CheckReport",
     "Config",
     "Finding",
+    "Fold",
     "ProblemType",
     "__version__",
+    "assign_split",
+    "inner_splits",
     "load_config",
     "load_data",
+    "make_splits",
+    "open_test_set",
     "run_checks",
 ]

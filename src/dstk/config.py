@@ -231,6 +231,70 @@ class PreprocessConfig(_Strict):
     columns: dict[str, ColumnPrep] = Field(default_factory=dict)
 
 
+def _timedelta(v: str | None) -> str | None:
+    if v is not None:
+        try:
+            pd.Timedelta(v)
+        except ValueError as e:
+            raise ValueError(f"{v!r} is not a time span; use e.g. '28D', '4W', '12h'") from e
+    return v
+
+
+class TestConfig(_Strict):
+    """The sealed test set, when the data has no split column."""
+
+    start: str | None = None  # rows at or after this time are test
+    fraction: float | None = Field(None, gt=0, lt=1)  # or a seeded holdout share
+    guard_dir: str = "runs/_test"
+
+    @model_validator(mode="after")
+    def _one(self) -> "TestConfig":
+        if self.start and self.fraction:
+            raise ValueError("validation.test takes start or fraction, not both")
+        if self.start:
+            pd.Timestamp(self.start)
+        return self
+
+
+class ValidationConfig(_Strict):
+    """How rows labelled train are split into folds (see dstk.splits)."""
+
+    method: Literal[
+        "auto", "random", "stratified", "group", "stratified_group", "walk_forward", "backtest"
+    ] = "auto"
+    n_splits: int = Field(5, ge=2)
+    inner_splits: int = Field(3, ge=2)
+    min_train: int = Field(1, ge=1)
+    # walk-forward
+    period: Literal["year", "quarter", "month", "week", "day"] | None = None
+    first_valid: str | None = None
+    window: Literal["expanding", "rolling"] = "expanding"
+    train_window: str | None = None  # rolling: how far back training rows reach, e.g. "104W"
+    # overlapping targets
+    horizon: str | None = None  # the target spans this long after the row's time
+    target_end: str | None = None  # or a column holding when each target is known
+    embargo: str | None = None
+    # backtest
+    horizon_steps: int = Field(1, ge=1)
+    step: int | None = Field(None, ge=1)
+    test: TestConfig = Field(default_factory=TestConfig)
+
+    @field_validator("train_window", "horizon", "embargo")
+    @classmethod
+    def _spans(cls, v: str | None) -> str | None:
+        return _timedelta(v)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ValidationConfig":
+        if self.window == "rolling" and not self.train_window:
+            raise ValueError("a rolling window needs validation.train_window, e.g. '104W'")
+        if self.horizon and self.target_end:
+            raise ValueError("give validation.horizon or validation.target_end, not both")
+        if self.first_valid:
+            pd.Timestamp(self.first_valid)
+        return self
+
+
 class ProjectInfo(_Strict):
     name: str
     description: str = ""
@@ -244,6 +308,7 @@ class Config(_Strict):
     checks: ChecksConfig = Field(default_factory=ChecksConfig)
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
+    validation: ValidationConfig = Field(default_factory=ValidationConfig)
     seed: int = 0
     base_dir: Path = Field(default=Path("."), exclude=True)
 
@@ -268,6 +333,12 @@ class Config(_Strict):
         overlap = set(d.features or []) & set(d.role_columns)
         if overlap:
             raise ValueError(f"columns can't be both features and roles: {sorted(overlap)}")
+        v = self.validation
+        if v.method in ("walk_forward", "backtest") or v.horizon or v.target_end or v.test.start:
+            if not d.time:
+                raise ValueError("time-based validation and test settings need dataset.time")
+        if v.method in ("group", "stratified_group") and not d.group:
+            raise ValueError(f"validation.method {v.method} needs dataset.group")
         if self.preprocess.categorical.encode == "target" and not task.supervised:
             raise ValueError("target encoding needs a target; this task is unsupervised")
         return self

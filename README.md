@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-2)
+## Quickstart (works today: steps 1-3)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -86,6 +86,21 @@ preprocess:
   columns:
     zip_code: {kind: categorical, encode: target}   # cross-fitted target encoding
 ```
+
+### Validation and the sealed test set (step 3)
+```yaml
+validation:
+  method: auto          # random | stratified | group | stratified_group | walk_forward | backtest
+  period: quarter       # walk-forward: one fold per quarter (or n_splits equal time blocks)
+  horizon: 4W           # targets span 4 weeks: purge training rows that overlap validation
+  embargo: 1W
+  test: {start: "2025-01-01"}   # or fraction: 0.2, or a dataset.split column
+```
+`uv run dstk folds config.yaml` shows the train/test/gap rows and every fold's date range.
+`auto` uses walk-forward when there is a time column, backtesting for forecasts, group
+folds when there is a group, and stratified folds for classification. The test set is
+opened once, through `dstk.open_test_set`, which records the opening before any test
+label is read and refuses a second time.
 
 ```python
 from dstk import load_config, load_data, run_checks

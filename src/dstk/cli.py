@@ -2,6 +2,7 @@
 
   dstk check config.yaml          load the data and run the data checks
   dstk features config.yaml       build the configured features and leakage-test each one
+  dstk folds config.yaml          show the sealed test set and the cross-validation folds
   dstk demo regression out.parquet  write a demo dataset (and a config next to it)
 
 Later build steps add `run`, `dashboard` and `new`.
@@ -57,6 +58,33 @@ def cmd_features(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_folds(args: argparse.Namespace) -> int:
+    import pandas as pd
+
+    from dstk.sealed import SealedGuard, assign_split, split_summary
+    from dstk.splits import describe_folds, make_splits, resolve_method, validate_folds
+
+    cfg = load_config(args.config)
+    df = load_data(cfg)
+    labels = assign_split(df, cfg)
+    folds = make_splits(df, cfg, labels)
+    validate_folds(df, cfg, folds, labels)
+    s = split_summary(labels)
+    guard = SealedGuard.for_config(cfg)
+    status = "OPENED (already used)" if guard.used else "sealed"
+    print(f"{cfg.project.name}: {resolve_method(cfg)} validation, {len(folds)} fold(s)")
+    print(f"  rows: {s['train']:,} train, {s['test']:,} test ({status}), {s['gap']:,} gap")
+    if not folds:
+        print("  no folds: check the validation settings")
+        return 1
+    table = describe_folds(df, cfg, folds)
+    for c in table.columns:
+        if pd.api.types.is_datetime64_any_dtype(table[c]):
+            table[c] = table[c].dt.strftime("%Y-%m-%d")
+    print(table.to_string(index=False))
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     from dstk.demo import demo_config, make_panel, make_tabular
 
@@ -95,6 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--out", help="write the data with its features to this .parquet path")
     f.set_defaults(func=cmd_features)
 
+    s = sub.add_parser("folds", help="show the sealed test set and the CV folds")
+    s.add_argument("config", help="path to the project's YAML config")
+    s.set_defaults(func=cmd_folds)
+
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
     d.add_argument("task", choices=["regression", "binary", "multiclass", "panel"])
     d.add_argument("out", help="output .parquet or .csv path")
@@ -109,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, OSError, ValueError) as e:
+    except (FileNotFoundError, OSError, ValueError, AssertionError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
