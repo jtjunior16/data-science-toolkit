@@ -140,6 +140,8 @@ def screen(prep) -> ScreenResult:
         y_all = prep.codes
     elif prep.multilabel is not None:
         y_all = df[prep.multilabel].to_numpy(dtype=float)
+    elif prep.forecast_now is not None:  # forecasts: screen against the change ahead
+        y_all = prep.train_y
     elif prep.event is not None:
         y_all = df[[prep.target, prep.event]].to_numpy(dtype=float)
     else:

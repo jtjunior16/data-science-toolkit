@@ -31,7 +31,7 @@ def folds_for(df, cfg):
 @pytest.mark.parametrize(
     "task, dataset, expected",
     [
-        ("forecast", {}, "backtest"),
+        ("forecast", {}, "walk_forward"),
         ("regression", {}, "walk_forward"),
         ("regression", {"time": None}, "group"),
         ("binary", {"time": None}, "stratified_group"),
@@ -132,7 +132,9 @@ def test_rolling_window_limits_training_history(reg_df):
 def test_backtest_origins_and_horizon_steps():
     df = make_panel()
     cfg = make_cfg(
-        "forecast", dataset={"split": None}, validation={"horizon_steps": 4, "n_splits": 3}
+        "forecast",
+        dataset={"split": None},
+        validation={"method": "backtest", "horizon_steps": 4, "n_splits": 3},
     )
     folds = folds_for(df, cfg)
     assert len(folds) == 3
@@ -154,7 +156,7 @@ def test_backtest_step_spacing():
     cfg = make_cfg(
         "forecast",
         dataset={"split": None},
-        validation={"horizon_steps": 2, "step": 5, "n_splits": 3},
+        validation={"method": "backtest", "horizon_steps": 2, "step": 5, "n_splits": 3},
     )
     origins = [f.meta["origin"] for f in folds_for(df, cfg)]
     assert all(b - a == pd.Timedelta("5W") for a, b in zip(origins, origins[1:], strict=False))

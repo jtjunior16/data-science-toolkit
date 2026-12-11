@@ -21,10 +21,12 @@ from dstk.demo import (  # noqa: E402
     make_multilabel,
     make_panel,
     make_ranking_panel,
+    make_series,
     make_tabular,
     multilabel_config,
     quantile_config,
     ranking_config,
+    series_config,
 )
 from dstk.glossary import TERMS, missing, tip  # noqa: E402
 from dstk.metrics import METRICS  # noqa: E402
@@ -105,6 +107,11 @@ def projects(tmp_path_factory):
         make_tabular("survival", n=400),
         ["kaplan_meier", "cox", "weibull"],
     )
+    fc = series_config("data.parquet")
+    fc["forecast"]["season"] = None
+    out["forecast"] = _project(
+        base / "forecast", fc, make_series(n_series=3, n_weeks=80), ["naive", "ridge", "hist_gb"]
+    )
     for path in out.values():
         cfg = d.load_config(path)
         results = run_models(cfg)
@@ -141,6 +148,7 @@ TASKS = [
     "ordinal",
     "multilabel",
     "survival",
+    "forecast",
 ]
 
 
@@ -204,6 +212,10 @@ def _shown_columns(project: d.Project) -> set[str]:
         q = det.metrics["quantile"]
         shown |= set(d.interval_rows(det.oof, q["levels"]).columns) | {"coverage"}
         shown |= set(d.quantile_calibration_table(det.metrics).columns) | set(q["columns"])
+    elif project.task.value == "forecast":
+        group = project.cfg.dataset.group
+        shown |= set(d.forecast_series(det.oof, group, det.oof[group].iloc[0]).columns)
+        shown |= set(d.error_by_series(det.oof, group).columns) - {group}
     elif project.task.value == "survival":
         shown |= set(d.risk_groups(det.oof).columns)
         shown |= set(d.survival_calibration_table(det.metrics).columns)
@@ -355,3 +367,13 @@ def test_survival_risk_groups_are_ordered(projects):
     late = groups[groups["time"] == groups["time"].max()].set_index("group")["survival"]
     assert late["low risk"] > late["middle"] > late["high risk"]
     assert charts.risk_group_chart(groups).data
+
+
+def test_forecast_series_and_errors(projects):
+    project = d.Project.load(projects["forecast"])
+    det = d.run_detail(project, d.leaderboard(project)["run"].iloc[0])
+    rows = d.forecast_series(det.oof, "store", "s1")
+    assert rows["target_time"].is_monotonic_increasing and len(rows) > 0
+    errors = d.error_by_series(det.oof, "store")
+    assert set(errors["store"]) == {"s0", "s1", "s2"} and errors["mae"].is_monotonic_decreasing
+    assert charts.forecast_chart(rows, "s1").data and charts.series_error_chart(errors, "store")

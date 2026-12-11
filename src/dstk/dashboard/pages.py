@@ -128,6 +128,18 @@ def _task_charts(project: d.Project, det: d.RunDetail) -> None:
             res = d.residuals(oof)
             chart(charts.pred_vs_actual(res, dark), res)
         return
+    if task is ProblemType.FORECAST:
+        group = project.cfg.dataset.group
+        series = None
+        if group:
+            options = list(dict.fromkeys(oof[group]))
+            series = st.selectbox("Series", options)
+        rows = d.forecast_series(oof, group, series)
+        chart(charts.forecast_chart(rows, str(series) if group else "all rows", dark), rows)
+        if group:
+            errors = d.error_by_series(oof, group)
+            chart(charts.series_error_chart(errors, group, dark), errors)
+        return
     if task is ProblemType.SURVIVAL:
         groups = d.risk_groups(oof)
         cal = d.survival_calibration_table(m)

@@ -54,8 +54,8 @@ def resolve_method(cfg: Config, v: ValidationConfig | None = None) -> str:
     if v.method != "auto":
         return v.method
     d, task = cfg.dataset, cfg.task
-    if task is ProblemType.FORECAST:
-        return "backtest"
+    if task is ProblemType.FORECAST:  # targets ahead of each row: purged walk-forward
+        return "walk_forward"
     if d.time:
         return "walk_forward"
     if task is ProblemType.MULTILABEL:  # label combinations are often too rare to stratify

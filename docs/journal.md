@@ -2,6 +2,9 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Step 13: forecasting. `dstk.forecast` (shifted target, target time, lag / rolling / season / calendar / trend features), purged walk-forward by target time, models on the change with the current value added back, `naive` and `drift` baselines, sMAPE, `dstk demo forecast`, forecast-against-actual and error-by-series charts; `dstk folds` shows the purged folds for forecasting.
+- Expectation before running: ridge and hist_gb clearly beat naive (a covariate leads sales by 4 weeks), drift about equal to naive. Result: hist_gb MAE 7.16, random forest 7.74, ridge 8.40 (not significant), drift 9.24, naive 9.22. Ridge was weaker than expected: each store has its own level and the store isn't a feature. The whole demo ran in 15 s.
+- `dstk folds` first showed unpurged folds and no gap for forecasting because it split without the target times; it now uses the same split config as runs.
 - Step 12: survival / time-to-event. `dstk.models.survival` (Kaplan-Meier, Cox, Weibull AFT, k-NN Kaplan-Meier, boosted Cox), IPCW integrated Brier, C-index, Brier at the middle time and calibration gap, `survival.times`, survival screening (2*C-index - 1), `dstk demo survival`, risk-group and calibration charts. Dev loop lightened (fast demo profile, touched tests locally, full suite in CI).
 - Expectation before running: cox and weibull clearly beat Kaplan-Meier (the demo is Weibull with linear effects), C-index about 0.7, knn below them. Result: cox 0.739, weibull 0.738, knn 0.691, boosted Cox 0.701, Kaplan-Meier 0.495; IBS 0.150-0.178 against 0.207.
 - The boosted Cox model first ranked well (C 0.678) but its curves were no better than the null (IBS 0.202): an over-fitted booster's training scores make an over-confident baseline. Shallower, shorter defaults fixed it (IBS 0.169).

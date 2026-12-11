@@ -541,7 +541,16 @@ def _km_gap(y: Arr, p: Arr, times) -> float:
     return float(np.mean([abs(r["predicted"] - r["observed"]) for r in rows]))
 
 
+def _smape(y: Arr, p: Arr) -> float:
+    """Symmetric mean absolute percentage error, in percent (0 to 200)."""
+    denom = np.abs(y) + np.abs(p)
+    ok = denom > 0
+    return float(np.mean(200 * np.abs(y - p)[ok] / denom[ok])) if ok.any() else float("nan")
+
+
 REGRESSION = frozenset({ProblemType.REGRESSION})
+POINT = frozenset({ProblemType.REGRESSION, ProblemType.FORECAST})
+FORECAST = frozenset({ProblemType.FORECAST})
 SURVIVAL = frozenset({ProblemType.SURVIVAL})
 QUANTILE = frozenset({ProblemType.QUANTILE})
 RANKING = frozenset({ProblemType.RANKING})
@@ -557,7 +566,7 @@ METRICS: dict[str, Metric] = {
             "rmse",
             _rmse,
             False,
-            REGRESSION,
+            POINT,
             "Root mean squared error: typical size of a prediction error, in target units; "
             "large errors count more. Lower is better.",
         ),
@@ -565,7 +574,7 @@ METRICS: dict[str, Metric] = {
             "mae",
             _mae,
             False,
-            REGRESSION,
+            POINT,
             "Mean absolute error: average size of a prediction error, in target units. "
             "Lower is better.",
         ),
@@ -628,6 +637,15 @@ METRICS: dict[str, Metric] = {
             "Top-minus-bottom spread: mean outcome of the top 20% by score minus the bottom 20%, "
             "within each group, averaged. In target units.",
             grouped=True,
+        ),
+        Metric(
+            "smape",
+            _smape,
+            False,
+            FORECAST,
+            "Symmetric MAPE: absolute error as a percent of the average of the actual and "
+            "forecast size, averaged. Scale-free, so series of different sizes compare. Lower "
+            "is better.",
         ),
         Metric(
             "ibs",
@@ -905,6 +923,7 @@ PRIMARY = {
     ProblemType.ORDINAL: "rps",
     ProblemType.MULTILABEL: "log_loss_ml",
     ProblemType.SURVIVAL: "ibs",
+    ProblemType.FORECAST: "mae",
     ProblemType.BINARY: "log_loss",
     ProblemType.MULTICLASS: "log_loss_mc",
 }

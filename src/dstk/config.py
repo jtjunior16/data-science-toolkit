@@ -319,6 +319,27 @@ class OrdinalConfig(_Strict):
     order: list[Any] | None = None
 
 
+class ForecastConfig(_Strict):
+    """Forecast tasks (see dstk.forecast): how far ahead, and which features of the series'
+    own past to build. Steps are rows of a series (regularly spaced)."""
+
+    horizon: int = Field(1, ge=1)  # predict the value this many steps ahead
+    lags: list[int] = Field(default_factory=lambda: [1, 2, 3])  # y[t-k], besides y[t]
+    rolling: list[int] = Field(default_factory=lambda: [4])  # rolling means ending at t
+    season: int | None = Field(None, ge=2)  # steps per season: adds y one season before t+h
+    calendar: list[Literal["month", "quarter", "dayofweek", "dayofyear", "weekofyear"]] = Field(
+        default_factory=lambda: ["month"]
+    )  # fields of the target's time (known in advance)
+    trend: bool = True  # a step counter per series
+
+    @field_validator("lags", "rolling")
+    @classmethod
+    def _positive(cls, v: list[int]) -> list[int]:
+        if any(k < 1 for k in v):
+            raise ValueError("forecast lags and rolling windows must be at least 1")
+        return sorted(set(v))
+
+
 class SurvivalConfig(_Strict):
     """Survival tasks: the times at which every model predicts the chance of no event yet.
     Default: n_times evenly spaced quantiles of the training rows' event times."""
@@ -436,6 +457,7 @@ class Config(_Strict):
     quantile: QuantileConfig = Field(default_factory=QuantileConfig)
     ordinal: OrdinalConfig = Field(default_factory=OrdinalConfig)
     survival: SurvivalConfig = Field(default_factory=SurvivalConfig)
+    forecast: ForecastConfig = Field(default_factory=ForecastConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     explain: ExplainConfig = Field(default_factory=ExplainConfig)

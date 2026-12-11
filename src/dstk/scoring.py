@@ -91,6 +91,10 @@ def score_new(
     bundle = store.load_model(run_id)
     saved = saved_config(cfg, run_id)
     built, _ = build_features(df, saved)
+    if saved.task.value == "forecast":
+        from dstk.forecast import forecast_frame
+
+        built, _ = forecast_frame(built, saved)
     missing = [f for f in bundle["features"] if f not in built.columns]
     if missing:
         raise ValueError(f"new data lacks features the model needs: {missing}")
@@ -100,6 +104,11 @@ def score_new(
             raise ValueError("`since` needs dataset.time")
         built = built[built[d.time] >= pd.Timestamp(since)]
     out = _outputs(bundle, built[bundle["features"]])
+    if bundle.get("forecast_now"):  # the predicted change, added to the current value
+        out["pred"] = out["pred"] + built[bundle["forecast_now"]].to_numpy(dtype=float)
+        from dstk.forecast import TARGET_TIME
+
+        out["forecast_time"] = built[TARGET_TIME].to_numpy()
     keep = [c for c in (d.row_id, d.time, d.group) if c and c in built.columns]
     preds = pd.concat([built[keep], out], axis=1).reset_index(drop=True)
     report = None

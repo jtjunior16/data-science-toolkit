@@ -940,3 +940,60 @@ def risk_group_chart(long: pd.DataFrame, dark=False):
         "Share with no event yet",
         height=400,
     )
+
+
+# --- forecasting --------------------------------------------------------------------------------
+def forecast_chart(rows: pd.DataFrame, title_series: str, dark=False):
+    """Actual values (grey) and the out-of-fold forecasts made h steps earlier (blue)."""
+    p = palette(dark)
+    custom = np.c_[rows["row_id"].astype(str), rows["fold"].astype(str)]
+    fig = go.Figure(
+        [
+            go.Scatter(
+                x=rows["target_time"],
+                y=rows["y"],
+                mode="lines",
+                name="actual",
+                line={"color": p["reference"], "width": 2},
+                hovertemplate="%{x|%Y-%m-%d}<br>Actual %{y:.4g}<extra></extra>",
+            ),
+            go.Scatter(
+                x=rows["target_time"],
+                y=rows["pred"],
+                mode="lines+markers",
+                name="forecast",
+                line={"color": p["series"][0], "width": 2},
+                marker={"size": 5},
+                customdata=custom,
+                hovertemplate=(
+                    "%{x|%Y-%m-%d}<br>Forecast %{y:.4g}<br>Row %{customdata[0]} "
+                    "(fold %{customdata[1]})<extra></extra>"
+                ),
+            ),
+        ]
+    )
+    fig.update_layout(legend={"traceorder": "normal"})
+    return _layout(
+        fig,
+        f"Out-of-fold forecasts against actual values: {title_series}",
+        p,
+        "Target time",
+        "Value",
+        height=400,
+    )
+
+
+def series_error_chart(df: pd.DataFrame, group_col: str, dark=False):
+    """Mean absolute error of each series (bars, largest first)."""
+    p = palette(dark)
+    fig = go.Figure(
+        go.Bar(
+            x=df[group_col].astype(str),
+            y=df["mae"],
+            marker={"color": p["series"][0]},
+            customdata=df["count"],
+            hovertemplate="%{x}<br>MAE %{y:.4g}<br>Forecasts %{customdata}<extra></extra>",
+        )
+    )
+    fig.update_layout(bargap=0.3)
+    return _layout(fig, "Forecast error by series (MAE)", p, label(group_col), "MAE")

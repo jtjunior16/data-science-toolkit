@@ -4,7 +4,7 @@ A public, domain-free data-science toolkit (Python library, CLI and project temp
 
 Load data, declare the task, target and features in a config file, run cross-validated baselines and several model families, compare them in a dashboard with explanations, and see honest out-of-sample scores. Projects then tune inputs, features and settings inside the same structure; the toolkit stays domain-free.
 
-> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval) and survival problems (steps 1-12 of 15). Forecasting and unsupervised tasks are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
+> **Status:** usable for regression, binary, multiclass, ordinal, multi-label, ranking, quantile (prediction-interval), survival and forecasting problems (steps 1-13 of 15). Unsupervised tasks and the project template are next. See [docs/roadmap.md](docs/roadmap.md) and [STATUS.md](STATUS.md).
 
 ## Principles
 - **No lookahead.** Every feature, preprocessing step and split is point in time; preprocessing is fitted inside folds.
@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-12)
+## Quickstart (works today: steps 1-13)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -317,6 +317,30 @@ Every model predicts the chance of no event yet at each time (`s_1`, `s_2`, ...)
 score with censoring weights (primary), C-index, Brier at the middle time and calibration gap.
 Model detail shows observed survival by predicted-risk third and predicted against observed
 survival.
+
+### Forecasting (step 13)
+```bash
+uv run dstk demo forecast demo/sales.parquet   # 6 stores x 156 weeks
+```
+```yaml
+task: forecast
+dataset: {time: date, group: store, target: sales}   # group: one series per store (optional)
+forecast:
+  horizon: 4          # predict the value 4 steps ahead
+  lags: [1, 2, 4]     # the series' own past values as features
+  rolling: [4, 13]    # rolling means ending at each row
+  season: 52          # adds the value one season before the target time
+  calendar: [weekofyear]
+```
+Each row's target is its series' value `horizon` steps later, and every feature is known at
+the row's time (the current value, lags, rolling means, calendar fields of the target time,
+other columns), so forecasting is ordinary supervised learning with no lookahead. Walk-forward
+validation purges training rows whose targets reach into the validation period, and the sealed
+test holds back the last `horizon` steps before it. Models learn the change from the current
+value and add it back, so tree models can follow a trend; `naive` (no change) is the null and
+`drift` (the average change) a second baseline. Metrics: MAE (primary), RMSE, sMAPE. `dstk
+score` on the full history returns the forecasts for the latest rows with their
+`forecast_time`.
 
 SHAP has a time budget: under `explain.shap: auto` the toolkit times a sample of predictions
 first and skips the generic method when it would take longer than `explain.shap_budget`
