@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-6)
+## Quickstart (works today: steps 1-7)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -171,6 +171,43 @@ Pages adapt to the problem type:
 
 Every chart has hover values and a table of its numbers. Colours follow fixed roles from a
 colour-blind-safe palette, with separate light and dark versions.
+
+### Explainability and feature screening (step 7)
+```bash
+uv add "data-science-toolkit[explain] @ git+https://github.com/jtjunior16/data-science-toolkit"
+uv run dstk screen demo/cancer.yaml     # signal by fold and period, correlated clusters, VIF
+uv run dstk run demo/cancer.yaml        # every run now saves permutation importance and SHAP
+```
+- **Permutation importance**, out of fold: how much the primary metric worsens when one
+  original feature is shuffled in each fold's validation rows.
+- **SHAP values** on the saved model for a sample of training rows, in the prediction's units
+  (target units, or probability for classification), added up to original features. Exact tree
+  SHAP for tree regressors and scikit-learn forests; a model-agnostic method otherwise.
+- **Screening** (training rows only): each feature's signal by fold and by period, clusters of
+  features with |Spearman| >= 0.8, and VIF. It is descriptive: to select features, use
+  `select: k` on a model, which picks the top k inside each fold.
+```yaml
+explain: {permutation: true, repeats: 3, shap: auto, shap_rows: 100, background_rows: 50}
+models:
+  - {model: ridge, name: ridge_top10, select: 10}
+```
+**Speed.** SHAP is the slow part of a run. On breast cancer the six default models take about
+2m15s with SHAP and about 30s without. Tree regressors and scikit-learn's random forest and
+extra trees classifiers use fast exact tree SHAP; every other model uses SHAP's slower
+model-agnostic method.
+
+| `explain.shap` | What happens |
+|---|---|
+| `auto` (default) | SHAP runs if the `explain` extra is installed, and is skipped quietly if not. |
+| `on` | SHAP always runs; the run stops with an install hint if the extra is missing. |
+| `off` | No SHAP. Permutation importance still runs unless `permutation: false`. |
+
+To speed runs up, set `shap: off` while iterating, or lower `shap_rows` (rows explained) and
+`background_rows` (rows SHAP averages over).
+
+The dashboard gains a **Features** page (screen, importance across runs) and an
+**Explainability** page (permutation importance, mean |SHAP|, dependence plots, and why one
+row got its prediction).
 
 ```python
 from dstk import load_config, load_data, run_checks

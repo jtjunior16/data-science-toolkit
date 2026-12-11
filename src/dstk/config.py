@@ -312,6 +312,8 @@ class ModelEntry(_Strict):
     params: dict[str, Any] = Field(default_factory=dict)
     preprocess: dict[str, Any] | None = None
     classification: dict[str, Any] | None = None
+    select: int | None = Field(None, ge=1)  # keep the k features most associated with the
+    # target, chosen on each fold's training rows (after preprocessing)
 
     @property
     def label(self) -> str:
@@ -325,6 +327,18 @@ class RunConfig(_Strict):
     alpha: float = Field(0.05, gt=0, lt=1)
     save_model: bool = True
     decisions: str = "docs/decisions.md"  # pre-registered comparisons, shown on Integrity
+
+
+class ExplainConfig(_Strict):
+    """Explanations saved with every run (see dstk.explain)."""
+
+    permutation: bool = True
+    repeats: int = Field(3, ge=1)  # shuffles per feature per fold
+    # SHAP is the slow part of a run. auto: run it if the `explain` extra is installed, skip it
+    # if not; on: always run it (stop with an install hint if missing); off: never run it.
+    shap: Literal["auto", "on", "off"] = "auto"
+    shap_rows: int = Field(100, ge=10)  # training rows explained
+    background_rows: int = Field(50, ge=10)  # rows SHAP averages over
 
 
 class ProjectInfo(_Strict):
@@ -344,6 +358,7 @@ class Config(_Strict):
     classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
+    explain: ExplainConfig = Field(default_factory=ExplainConfig)
     seed: int = 0
     base_dir: Path = Field(default=Path("."), exclude=True)
 

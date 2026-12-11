@@ -13,6 +13,7 @@ Test rows are never touched here: scoring the sealed test set is a separate, one
 """
 
 import hashlib
+import importlib.util
 import json
 import time
 from dataclasses import dataclass, field
@@ -22,8 +23,10 @@ import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
+from dstk._optional import require
 from dstk._version import __version__
 from dstk.config import ClassificationConfig, Config, ModelEntry, PreprocessConfig
+from dstk.explain import permutation_drop, shap_importance, shap_values, summarise_permutation
 from dstk.features import build_features, model_feature_columns
 from dstk.loaders import load_data
 from dstk.metrics import (
@@ -38,6 +41,7 @@ from dstk.metrics import (
 )
 from dstk.models import NULL_MODEL, default_models, get_model, make_estimator
 from dstk.models.imbalance import ImbalancedClassifier
+from dstk.models.selection import TopKSelector
 from dstk.preprocess import build_preprocessor
 from dstk.problem import ProblemType
 from dstk.sealed import TRAIN, assign_split, config_hash
@@ -157,7 +161,10 @@ def make_pipeline(prep: Prepared, entry: ModelEntry) -> Pipeline:
             est = ImbalancedClassifier(
                 est, cc.class_weight, cc.resample, cc.calibrate, random_state=cfg.seed
             )
-    return Pipeline([("preprocess", pre), ("model", est)])
+    steps = [("preprocess", pre)]
+    if entry.select:
+        steps.append(("select", TopKSelector(entry.select, prep.classes is not None)))
+    return Pipeline([*steps, ("model", est)])
 
 
 def _has_target(prep: Prepared, rows: np.ndarray) -> np.ndarray:
@@ -197,10 +204,29 @@ def predict(prep: Prepared, model: Pipeline, X: pd.DataFrame) -> np.ndarray:
     return full
 
 
-def cross_validate(prep: Prepared, entry: ModelEntry) -> pd.DataFrame:
-    """Out-of-fold predictions for every train row with a target."""
+def _loss_fn(prep: Prepared, model: Pipeline, y: np.ndarray):
+    """X -> the primary metric as a loss (higher = worse), for permutation importance."""
+    m = primary_metric(prep.cfg.task, prep.cfg.run.metric)
+    sign = -1.0 if m.greater_is_better else 1.0
+
+    def loss(X: pd.DataFrame) -> float:
+        out = predict(prep, model, X)
+        if prep.classes is not None and len(prep.classes) == 2:
+            out = out[:, 1]
+        return sign * m.fn(y, out)
+
+    return loss
+
+
+def cross_validate(
+    prep: Prepared, entry: ModelEntry, importance: bool = False
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Out-of-fold predictions for every train row with a target, and (optionally)
+    permutation importance per fold and feature."""
     d = prep.cfg.dataset
-    parts = []
+    ex = prep.cfg.explain
+    rng = np.random.default_rng(prep.cfg.seed)
+    parts, perm = [], []
     for fold in prep.folds:
         tr, va = _has_target(prep, fold.train), _has_target(prep, fold.valid)
         if len(tr) == 0 or len(va) == 0:
@@ -226,12 +252,17 @@ def cross_validate(prep: Prepared, entry: ModelEntry) -> pd.DataFrame:
             part["pred_label"] = labels[out.argmax(axis=1)]
         part["_pos"] = va
         parts.append(part)
-    return pd.concat(parts, ignore_index=True)
+        if importance:
+            loss = _loss_fn(prep, model, _y(prep, va))
+            drops = permutation_drop(loss, X_va[prep.features], prep.features, ex.repeats, rng)
+            perm += [{"fold": fold.name, "feature": f, "importance": v} for f, v in drops.items()]
+    oof = pd.concat(parts, ignore_index=True)
+    return oof, (pd.DataFrame(perm) if importance else None)
 
 
 def null_predictions(prep: Prepared) -> pd.DataFrame:
     if prep.null_oof is None:
-        prep.null_oof = cross_validate(prep, ModelEntry(model=NULL_MODEL[prep.cfg.task]))
+        prep.null_oof, _ = cross_validate(prep, ModelEntry(model=NULL_MODEL[prep.cfg.task]))
     return prep.null_oof
 
 
@@ -291,6 +322,52 @@ def fit_final(prep: Prepared, entry: ModelEntry) -> dict:
     }
 
 
+def shap_enabled(cfg: Config) -> bool:
+    mode = cfg.explain.shap
+    if mode == "off":
+        return False
+    installed = importlib.util.find_spec("shap") is not None
+    if mode == "on" and not installed:
+        require("shap", extra="explain")
+    return installed
+
+
+def explain_run(
+    prep: Prepared, bundle: dict | None, perm: pd.DataFrame | None, use_shap: bool
+) -> dict:
+    """Permutation summary and SHAP values for a run, as frames to save."""
+    out: dict = {"meta": {"permutation": perm is not None, "shap": None}}
+    if perm is not None:
+        out["permutation_by_fold"] = perm
+        out["permutation"] = summarise_permutation(perm)
+    if use_shap and bundle is not None:
+        ex = prep.cfg.explain
+        rng = np.random.default_rng(prep.cfg.seed)
+        rows = _has_target(prep, np.flatnonzero(prep.labels.to_numpy() == TRAIN))
+        explained = np.sort(rng.choice(rows, min(ex.shap_rows, len(rows)), replace=False))
+        background = rng.choice(rows, min(ex.background_rows, len(rows)), replace=False)
+        X = prep.df.iloc[explained][prep.features]
+        res = shap_values(
+            bundle["pipeline"],
+            X,
+            prep.df.iloc[explained][prep.cfg.dataset.row_id].to_numpy(),
+            prep.df.iloc[background][prep.features],
+            prep.features,
+            prep.classes,
+            prep.cfg.seed,
+        )
+        out["shap_values"], out["shap_data"] = res.values, res.data
+        out["shap_importance"] = shap_importance(res.values)
+        out["meta"]["shap"] = {
+            "method": res.method,
+            "units": res.units,
+            "base": res.base,
+            "rows": len(explained),
+            "background": len(background),
+        }
+    return out
+
+
 @dataclass
 class RunResult:
     run_id: str
@@ -308,9 +385,14 @@ def run_one(
     model_def = get_model(entry.model)
     started = datetime.now(UTC)
     t0 = time.perf_counter()
-    oof = cross_validate(prep, entry)
+    explaining = not check_of
+    oof, perm = cross_validate(prep, entry, importance=explaining and cfg.explain.permutation)
     metrics = evaluate(prep, oof)
-    bundle = fit_final(prep, entry) if cfg.run.save_model and not check_of else None
+    use_shap = explaining and shap_enabled(cfg)
+    bundle = None
+    if not check_of and (cfg.run.save_model or use_shap):
+        bundle = fit_final(prep, entry)
+    explanations = explain_run(prep, bundle, perm, use_shap) if explaining else {}
     kind = "check" if check_of else "trial"
     run_id, path = store.new_dir(entry.label, check_of)
     trials = store.n_trials() + (0 if check_of else 1)
@@ -343,7 +425,10 @@ def run_one(
         "trials_at_run": trials,
     }
     folds = describe_folds(prep.df, cfg, prep.folds).to_dict(orient="records")
-    store.save(path, cfg, meta, metrics, oof.drop(columns="_pos"), folds, bundle)
+    meta["explain"] = explanations.get("meta")
+    saved = bundle if cfg.run.save_model else None
+    store.save(path, cfg, meta, metrics, oof.drop(columns="_pos"), folds, saved)
+    store.save_explanations(path, explanations)
     if not check_of:
         store.record_trial(run_id, meta, metrics)
     return RunResult(run_id, path, entry.label, metrics, meta, oof)

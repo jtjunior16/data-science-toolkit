@@ -34,6 +34,7 @@ from dstk.metrics import METRICS, hurdle_z, p_beats_luck
 TRIALS = "trials.jsonl"
 CHECKS = "_checks"
 REPRODUCTION = "reproduction.json"  # a check's verdict
+EXPLAIN = "explain"  # permutation importance and SHAP values
 FILES = ("config.yaml", "meta.json", "metrics.json", "oof.parquet", "folds.json")
 
 
@@ -86,6 +87,23 @@ class RunStore:
         oof.to_parquet(path / "oof.parquet", index=False)
         if model is not None:
             joblib.dump(model, path / "model.joblib")
+
+    def save_explanations(self, path: Path, explanations: dict) -> None:
+        """explain/<name>.parquet for each table, explain/meta.json for the rest."""
+        frames = {k: v for k, v in explanations.items() if isinstance(v, pd.DataFrame)}
+        if not frames and not explanations.get("meta"):
+            return
+        folder = path / EXPLAIN
+        folder.mkdir(exist_ok=True)
+        for name, frame in frames.items():
+            frame.to_parquet(folder / f"{name}.parquet", index=False)
+        _write_json(folder / "meta.json", explanations.get("meta") or {})
+
+    def explanation(self, run_id: str, name: str) -> pd.DataFrame | None:
+        """A saved explanation table (permutation, permutation_by_fold, shap_values,
+        shap_data, shap_importance), or None if the run has none."""
+        path = self.path(run_id) / EXPLAIN / f"{name}.parquet"
+        return pd.read_parquet(path) if path.exists() else None
 
     def record_trial(self, run_id: str, meta: dict, metrics: dict) -> None:
         primary = metrics["primary"]

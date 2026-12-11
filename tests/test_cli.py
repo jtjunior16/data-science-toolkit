@@ -145,3 +145,12 @@ def test_classification_demo_runs(tmp_path, capsys):
         assert main(["run", str(cfg), "--models", "majority,logistic"]) == 0
     out = capsys.readouterr().out
     assert "log_loss" in out and "log_loss_mc" in out
+
+
+def test_screen_saves_and_warns_about_lookahead(tmp_path, capsys):
+    data = tmp_path / "bc.parquet"
+    main(["demo", "breast_cancer", str(data)])
+    assert main(["screen", str(data.with_suffix(".yaml")), "--top", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "30 features screened" in out and "worst_perimeter" in out
+    assert "mild lookahead" in out and (tmp_path / "runs" / "_screen" / "screen.json").exists()

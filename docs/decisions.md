@@ -1,6 +1,21 @@
 # Decisions
 _Newest first. One entry per decision: what was asked, what we chose, why. Never edit old entries. Add a new one that supersedes them._
 
+## 2026-12-11: SHAP values are in the prediction's units, from the saved model
+Asked: Which SHAP method, in which units, on which model?
+Chose: SHAP explains the model refitted on all training rows, for a sample of training rows (default 100, against 50 background rows). Tree regressors use exact tree SHAP. scikit-learn random forest and extra trees classifiers use exact tree SHAP in probability units, accepted only if the values add up to the predicted probabilities (within 0.01). Every other model uses SHAP's model-agnostic permutation method on the prediction itself. Units are always target units (regression) or probability (classification). Derived columns are summed back to the original feature.
+Why: Comparable units across models. Tree SHAP for boosting classifiers explains log-odds, and multiclass CatBoost crashed SHAP's native code (a Windows heap error Python can't catch), so those use the generic method. Speed on breast cancer: the random forest went from 166s with the generic method to about 16s with tree SHAP.
+
+## 2026-12-11: Permutation importance is computed out of fold, on original features
+Asked: Which importance is saved with every run?
+Chose: Permutation importance on each fold's validation rows, shuffling original (pre-preprocessing) features, measured as the worsening of the primary metric, averaged over repeats (default 3) and summarised across folds (mean, spread, share of folds positive). It needs no extra library, so every run has it.
+Why: It measures what the model relies on for out-of-sample predictions, in the metric that ranks runs, and in features people recognise.
+
+## 2026-12-11: Feature screening is descriptive; selection happens inside folds
+Asked: How do screening and feature selection avoid lookahead?
+Chose: `dstk screen` reports each feature's signal (overall, by fold, by period), correlation clusters (|Spearman| >= 0.8) and VIF, on training rows only, and warns that choosing features from it and scoring on the same rows is mild lookahead. Selection for modelling is `select: k` on a model entry: the top k columns by univariate strength, chosen on each fold's training rows.
+Why: Rule from the plan: "selection only inside folds." A screen helps people understand the data; an automatic in-fold selector is the honest way to let the data choose.
+
 ## 2026-12-11: One glossary module defines every term the dashboard shows, enforced by a test
 Asked: How do metrics and columns explain themselves?
 Chose: `dstk.glossary` holds a label and definition for every column, tile and chart term. Metric definitions are read from `dstk.metrics`, and interval columns (`<metric>_low/_high`) are derived. Every dashboard table header and tile shows its definition on hover, and the Glossary page lists them all. A test builds every table the pages show for regression, time-series regression, binary and multiclass projects and requires `glossary.missing(...)` to be empty.

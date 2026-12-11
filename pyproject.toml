@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 sql = ["sqlalchemy>=2.0"]
-all = ["data-science-toolkit[sql,boost,dashboard]"]
+all = ["data-science-toolkit[sql,boost,dashboard,explain]"]
 boost = [
     "catboost>=1.2",
     "lightgbm>=4.0",
@@ -26,6 +26,9 @@ boost = [
 dashboard = [
     "plotly>=5.20",
     "streamlit>=1.46",
+]
+explain = [
+    "shap>=0.46",
 ]
 
 [project.scripts]
