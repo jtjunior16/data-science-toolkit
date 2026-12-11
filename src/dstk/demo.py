@@ -128,10 +128,53 @@ def make_diabetes() -> pd.DataFrame:
 
 
 def diabetes_config(path: str) -> dict:
-    return {
-        "project": {"name": "demo-diabetes"},
-        "task": "regression",
+    return bundled_config("diabetes", path)
+
+
+def make_breast_cancer() -> pd.DataFrame:
+    """scikit-learn's breast cancer data (569 tumours, bundled): binary demo.
+
+    30 measurements of cell nuclei from a biopsy image; target "malignant" (37%) or
+    "benign".
+    """
+    from sklearn.datasets import load_breast_cancer
+
+    raw = load_breast_cancer(as_frame=True)
+    df = raw.frame.copy()
+    df.columns = [c.replace(" ", "_") for c in df.columns]
+    df["target"] = np.where(raw.target == 0, "malignant", "benign")
+    df.insert(0, "id", np.arange(len(df)))
+    return df
+
+
+def make_wine() -> pd.DataFrame:
+    """scikit-learn's wine data (178 wines, bundled): multiclass demo.
+
+    13 chemical measurements; target = which of three cultivars the wine came from.
+    """
+    from sklearn.datasets import load_wine
+
+    raw = load_wine(as_frame=True)
+    df = raw.frame.copy()
+    df.columns = [c.replace("/", "_") for c in df.columns]
+    df["target"] = np.asarray(raw.target_names)[raw.target]
+    df.insert(0, "id", np.arange(len(df)))
+    return df
+
+
+def bundled_config(name: str, path: str) -> dict:
+    """Config for a bundled scikit-learn demo: 20% sealed test set, task defaults otherwise."""
+    task = {"diabetes": "regression", "breast_cancer": "binary", "wine": "multiclass"}[name]
+    cfg = {
+        "project": {"name": f"demo-{name.replace('_', '-')}"},
+        "task": task,
         "data": {"path": path},
         "dataset": {"row_id": "id", "target": "target"},
         "validation": {"test": {"fraction": 0.2}},
     }
+    if name == "breast_cancer":
+        cfg["classification"] = {"positive_class": "malignant"}
+    return cfg
+
+
+BUNDLED = {"diabetes": make_diabetes, "breast_cancer": make_breast_cancer, "wine": make_wine}

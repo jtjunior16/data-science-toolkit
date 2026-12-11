@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import yaml
 from pydantic import ValidationError
@@ -156,3 +157,91 @@ def test_duplicate_model_names_rejected():
         models=["ridge", {"model": "ridge", "name": "ridge_strong", "params": {"alpha": 10}}]
     )
     assert [m.label for m in cfg.models] == ["ridge", "ridge_strong"]
+
+
+# --- classification ----------------------------------------------------------------------------
+from dstk.demo import bundled_config, make_breast_cancer, make_wine  # noqa: E402
+from dstk.run import class_order, encode  # noqa: E402
+
+
+@pytest.fixture
+def cancer(tmp_path):
+    raw = bundled_config("breast_cancer", "data.parquet")
+    raw["models"] = [
+        "majority",
+        "logistic",
+        {
+            "model": "logistic",
+            "name": "logistic_bal_cal",
+            "classification": {"class_weight": "balanced", "calibrate": "sigmoid"},
+        },
+    ]
+    return project(tmp_path, raw, make_breast_cancer())
+
+
+def test_binary_run_with_string_labels(cancer):
+    majority, logistic, balanced = run_models(cancer)
+    assert logistic.metrics["classes"] == ["benign", "malignant"]  # positive class last
+    assert logistic.metrics["primary"] == "log_loss"
+    oof = logistic.oof
+    assert oof["pred"].between(0, 1).all()
+    assert set(oof["y_label"]) == {"benign", "malignant"}
+    assert (oof["y"] == (oof["y_label"] == "malignant")).all()
+    assert logistic.metrics["scores"]["roc_auc"]["value"] > 0.98
+    assert logistic.metrics["skill"]["z"] > 10
+    assert majority.metrics["scores"]["roc_auc"]["value"] == pytest.approx(0.5)
+    assert sum(r["count"] for r in logistic.metrics["reliability"]) == len(oof)
+    assert balanced.meta["classification"]["calibrate"] == "sigmoid"
+    board = RunStore.for_config(cancer).leaderboard()
+    assert board["log_loss"].is_monotonic_increasing  # lower is better
+
+
+def test_saved_classifier_maps_codes_back_to_labels(cancer):
+    (r,) = run_models(cancer, ["logistic"])
+    bundle = RunStore.for_config(cancer).load_model(r.run_id)
+    rows = make_breast_cancer().iloc[:20]
+    codes = bundle["pipeline"].predict(rows[bundle["features"]])
+    labels = [bundle["classes"][c] for c in codes]
+    assert (np.array(labels) == rows["target"].to_numpy()).mean() > 0.9
+
+
+def test_multiclass_run(tmp_path):
+    raw = bundled_config("wine", "data.parquet") | {"models": ["majority", "logistic"]}
+    cfg = project(tmp_path, raw, make_wine())
+    _, logistic = run_models(cfg)
+    cols = [f"p_{c}" for c in logistic.metrics["classes"]]
+    assert cols == ["p_class_0", "p_class_1", "p_class_2"]
+    assert np.allclose(logistic.oof[cols].sum(axis=1), 1)
+    assert logistic.metrics["scores"]["accuracy"]["value"] > 0.9
+    assert logistic.metrics["primary"] == "log_loss_mc"
+
+
+def test_boosting_libraries_take_string_labels(tmp_path):
+    pytest.importorskip("xgboost")
+    raw = bundled_config("wine", "data.parquet") | {
+        "models": [{"model": "xgboost", "params": {"n_estimators": 30}}]
+    }
+    (r,) = run_models(project(tmp_path, raw, make_wine()))
+    assert r.metrics["scores"]["accuracy"]["value"] > 0.85
+
+
+def test_class_order_and_encoding():
+    bin_cfg = make_cfg("binary")
+    assert class_order(bin_cfg, pd.Series([1, 0, 1])) == [0, 1]
+    assert class_order(bin_cfg, pd.Series(["yes", "no"])) == ["no", "yes"]
+    pos = make_cfg("binary", classification={"positive_class": "no"})
+    assert class_order(pos, pd.Series(["yes", "no"])) == ["yes", "no"]
+    with pytest.raises(ValueError, match="not a training label"):
+        class_order(
+            make_cfg("binary", classification={"positive_class": "maybe"}), pd.Series(["yes", "no"])
+        )
+    with pytest.raises(ValueError, match="needs 2 classes"):
+        class_order(bin_cfg, pd.Series(["a", "b", "c"]))
+    codes = encode(pd.Series(["no", "yes", None, "unseen"]), ["no", "yes"])
+    assert codes[:2].tolist() == [0, 1] and np.isnan(codes[2:]).all()
+
+
+def test_class_weights_on_a_model_without_them_fail_clearly(cancer):
+    cancer.classification.class_weight = "balanced"
+    with pytest.raises(ValueError, match="use classification.resample"):
+        run_models(cancer, ["knn"])

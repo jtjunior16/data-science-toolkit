@@ -19,6 +19,7 @@ import yaml
 from dstk._version import __version__
 from dstk.checks import run_checks
 from dstk.config import load_config
+from dstk.demo import BUNDLED
 from dstk.loaders import load_data
 
 
@@ -165,20 +166,14 @@ def cmd_runs(args: argparse.Namespace) -> int:
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
-    from dstk.demo import (
-        demo_config,
-        diabetes_config,
-        make_diabetes,
-        make_panel,
-        make_tabular,
-    )
+    from dstk.demo import bundled_config, demo_config, make_panel, make_tabular
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.task == "panel":
         df = make_panel(seed=args.seed)
-    elif args.task == "diabetes":
-        df = make_diabetes()
+    elif args.task in BUNDLED:
+        df = BUNDLED[args.task]()
     else:
         df = make_tabular(args.task, n=args.rows, seed=args.seed, leak=args.leak)
     if out.suffix.lower() == ".csv":
@@ -188,8 +183,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     cfg_path = out.with_suffix(".yaml")
     if args.task == "panel":
         cfg = demo_config("regression", out.name, name="demo-panel")
-    elif args.task == "diabetes":
-        cfg = diabetes_config(out.name)
+    elif args.task in BUNDLED:
+        cfg = bundled_config(args.task, out.name)
     else:
         cfg = demo_config(args.task, out.name)
     cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
@@ -229,7 +224,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_runs)
 
     d = sub.add_parser("demo", help="write a synthetic demo dataset and its config")
-    d.add_argument("task", choices=["regression", "binary", "multiclass", "panel", "diabetes"])
+    d.add_argument(
+        "task",
+        choices=["regression", "binary", "multiclass", "panel", *BUNDLED],
+        help="synthetic (regression, binary, multiclass, panel) or a bundled scikit-learn "
+        "dataset (diabetes, breast_cancer, wine)",
+    )
     d.add_argument("out", help="output .parquet or .csv path")
     d.add_argument("--rows", type=int, default=600)
     d.add_argument("--seed", type=int, default=0)

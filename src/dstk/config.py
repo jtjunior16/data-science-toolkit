@@ -124,7 +124,7 @@ class DatasetSpec(_Strict):
 
 class ChecksConfig(_Strict):
     max_missing: float = Field(0.3, ge=0, le=1)
-    leakage_threshold: float = Field(0.95, gt=0, le=1)
+    leakage_threshold: float = Field(0.98, gt=0, le=1)
     id_like_ratio: float = Field(0.95, gt=0, le=1)
     min_class_rows: int = Field(10, ge=1)
     drift_psi_warn: float = Field(0.1, gt=0)
@@ -295,6 +295,15 @@ class ValidationConfig(_Strict):
         return self
 
 
+class ClassificationConfig(_Strict):
+    """Binary and multiclass settings; a model entry can override any of them."""
+
+    positive_class: Any = None  # binary: default is the larger label (1, True, "yes" > "no")
+    class_weight: Literal["none", "balanced"] = "none"
+    resample: Literal["none", "over", "under"] = "none"
+    calibrate: Literal["none", "sigmoid", "isotonic"] = "none"
+
+
 class ModelEntry(_Strict):
     """One model to run: a registered model, its settings and an optional preprocess override."""
 
@@ -302,6 +311,7 @@ class ModelEntry(_Strict):
     name: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     preprocess: dict[str, Any] | None = None
+    classification: dict[str, Any] | None = None
 
     @property
     def label(self) -> str:
@@ -330,6 +340,7 @@ class Config(_Strict):
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
+    classification: ClassificationConfig = Field(default_factory=ClassificationConfig)
     models: list[ModelEntry] | None = None
     run: RunConfig = Field(default_factory=RunConfig)
     seed: int = 0

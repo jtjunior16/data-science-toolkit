@@ -21,7 +21,7 @@ uv add "data-science-toolkit[boost,dashboard] @ git+https://github.com/jtjunior1
 ```
 The import name is `dstk`.
 
-## Quickstart (works today: steps 1-4)
+## Quickstart (works today: steps 1-5)
 ```bash
 uv run dstk demo binary demo/churn.parquet     # writes demo/churn.parquet and demo/churn.yaml
 uv run dstk check demo/churn.yaml              # loads the data and runs the data checks
@@ -126,6 +126,31 @@ Each run goes in `runs/<time>-<model>/` with its config, out-of-fold predictions
 and the model refitted on all training rows (`RunStore(...).load_model(run)`). Every scored
 run counts as a trial. A run beats luck when its skill z clears the expected best of all
 trials so far by a one-sided 95% margin.
+
+### Classification (step 5)
+```bash
+uv run dstk demo breast_cancer demo/cancer.parquet   # binary, positive class "malignant"
+uv run dstk demo wine demo/wine.parquet              # three classes
+uv run dstk run demo/cancer.yaml
+```
+```yaml
+task: binary                 # or multiclass
+classification:
+  positive_class: malignant  # binary: default is the larger label (1, True, "yes")
+  class_weight: none         # balanced: each class counts equally when fitting
+  resample: none             # over | under: random resampling of each fold's training rows
+  calibrate: none            # sigmoid | isotonic: map probabilities back to observed rates
+models:
+  - majority                 # the null model: class shares
+  - logistic
+  - {model: random_forest, name: rf_balanced,
+     classification: {class_weight: balanced, calibrate: isotonic}}
+```
+Classifiers report probabilities. Metrics: ROC AUC, PR AUC, log loss (primary), Brier, F1 at
+0.5 and calibration error for binary tasks; log loss, accuracy, macro F1, one-vs-rest AUC,
+Brier and calibration error for multiclass. Each run saves a reliability table. Weights and
+resampling only shape the model: calibration is learned on the original rows, so balanced
+and calibrated models still give probabilities that match real rates.
 
 ```python
 from dstk import load_config, load_data, run_checks

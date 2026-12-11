@@ -371,8 +371,14 @@ class _Checker:
             return (between / total if total else None), "eta squared"
         xv = x.astype(float)
         if discrete_y:
-            aucs = [_auc(xv, (y == level).to_numpy()) for level in y.unique()]
-            return max(abs(2 * a - 1) for a in aucs), "|2*AUC - 1|"
+            if y.nunique() == 2:
+                level = y.unique()[0]
+                return abs(2 * _auc(xv, (y == level).to_numpy()) - 1), "|2*AUC - 1|"
+            # multiclass: share of the feature's variance explained by the class. One feature
+            # often separates one class; a leak separates them all (in any order).
+            total = ((xv - xv.mean()) ** 2).sum()
+            between = ((xv.groupby(y).transform("mean") - xv.mean()) ** 2).sum()
+            return (between / total if total else None), "class eta squared"
         if not _is_numeric(y):
             return None, ""
         rho = xv.rank().corr(y.astype(float).rank())

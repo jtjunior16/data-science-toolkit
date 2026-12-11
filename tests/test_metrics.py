@@ -83,3 +83,67 @@ def test_luck_hurdle_in_metric_units():
     sk = skill_vs_null(Y, P, null, METRICS["rmse"], samples=200)
     h1, h50 = luck_hurdle(sk, METRICS["rmse"], 1), luck_hurdle(sk, METRICS["rmse"], 50)
     assert h50 < h1 < sk.null_value  # lower is better: the hurdle moves down with trials
+
+
+# --- classification ----------------------------------------------------------------------
+from sklearn.metrics import (  # noqa: E402
+    accuracy_score,
+    average_precision_score,
+    brier_score_loss,
+    f1_score,
+    log_loss,
+    roc_auc_score,
+)
+
+from dstk.metrics import reliability  # noqa: E402
+
+YB = (rng.random(500) < 0.3).astype(int)
+PB = np.clip(0.3 + 0.4 * (YB - 0.3) + rng.normal(scale=0.15, size=500), 0.01, 0.99)
+YM = rng.integers(0, 3, 300)
+_raw = rng.random((300, 3)) + 1.5 * np.eye(3)[YM]
+PM = _raw / _raw.sum(axis=1, keepdims=True)
+
+
+def test_binary_metrics_match_scikit_learn():
+    assert METRICS["roc_auc"].fn(YB, PB) == pytest.approx(roc_auc_score(YB, PB))
+    assert METRICS["pr_auc"].fn(YB, PB) == pytest.approx(average_precision_score(YB, PB))
+    assert METRICS["log_loss"].fn(YB, PB) == pytest.approx(log_loss(YB, PB))
+    assert METRICS["brier"].fn(YB, PB) == pytest.approx(brier_score_loss(YB, PB))
+    assert METRICS["f1"].fn(YB, PB) == pytest.approx(f1_score(YB, PB >= 0.5))
+    assert np.isnan(METRICS["roc_auc"].fn(np.zeros(5), np.linspace(0, 1, 5)))
+
+
+def test_multiclass_metrics_match_scikit_learn():
+    assert METRICS["log_loss_mc"].fn(YM, PM) == pytest.approx(log_loss(YM, PM))
+    assert METRICS["accuracy"].fn(YM, PM) == pytest.approx(accuracy_score(YM, PM.argmax(1)))
+    assert METRICS["f1_macro"].fn(YM, PM) == pytest.approx(
+        f1_score(YM, PM.argmax(1), average="macro")
+    )
+    assert METRICS["roc_auc_ovr"].fn(YM, PM) == pytest.approx(
+        roc_auc_score(YM, PM, multi_class="ovr", average="macro")
+    )
+    brier = np.mean(np.sum((PM - np.eye(3)[YM]) ** 2, axis=1))
+    assert METRICS["brier_mc"].fn(YM, PM) == pytest.approx(brier)
+
+
+def test_calibration_error_and_reliability_table():
+    p = rng.random(20_000)
+    y = (rng.random(20_000) < p).astype(int)  # perfectly calibrated by construction
+    assert METRICS["ece"].fn(y, p) < 0.02
+    assert METRICS["ece"].fn(y, np.clip(p * 0.5, 0, 1)) > 0.2  # under-confident by half
+    table = reliability(y, p)
+    assert len(table) == 10 and sum(r["count"] for r in table) == 20_000
+    assert all(abs(r["predicted"] - r["observed"]) < 0.05 for r in table)
+    assert reliability(YM, PM)[0].keys() == {"bin", "predicted", "observed", "count"}
+
+
+def test_classification_primary_metrics_and_skill():
+    assert primary_metric(ProblemType.BINARY).name == "log_loss"
+    assert primary_metric(ProblemType.MULTICLASS).name == "log_loss_mc"
+    null = np.full_like(PB, YB.mean())
+    assert skill_vs_null(YB, PB, null, METRICS["log_loss"], samples=200).z > 3
+    null_m = np.tile(np.bincount(YM) / len(YM), (len(YM), 1))
+    sk = skill_vs_null(YM, PM, null_m, METRICS["log_loss_mc"], samples=200)
+    assert sk.improvement > 0
+    s = score(YM, PM, metrics_for(ProblemType.MULTICLASS), samples=50)
+    assert set(s) == {"log_loss_mc", "accuracy", "f1_macro", "roc_auc_ovr", "brier_mc", "ece_mc"}
