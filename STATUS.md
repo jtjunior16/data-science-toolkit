@@ -2,7 +2,7 @@
 _Last saved: 2026-12-11 · Updated in every PR and by /project-format-toolkit:save-state._
 
 ## Where things stand
-**All 15 roadmap steps done** (`docs/roadmap.md`). Every planned problem type works (regression, binary, multiclass, ordinal, multi-label, ranking, quantile, survival, forecasting, clustering, PCA, anomaly detection), and `data-science-toolkit new` scaffolds a project: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
+**All 15 roadmap steps done** (`docs/roadmap.md`); **v0.1.0 released** (git tag on main, installable with `uvx --from git+https://github.com/jtjunior16/data-science-toolkit@v0.1.0 dstk`). Every planned problem type works (regression, binary, multiclass, ordinal, multi-label, ranking, quantile, survival, forecasting, clustering, PCA, anomaly detection), and `data-science-toolkit new` scaffolds a project: config, checks, point-in-time features, honest validation, many model families, tuning, ensembles, explanations, a local dashboard, scoring new data and a one-time sealed test.
 - Steps 1-3: package, config, loaders, data checks; point-in-time features with leakage tests; validation (walk-forward with purge/embargo and more) and the sealed test set.
 - Steps 4-5: models, metrics with bootstrap intervals, skill against the null model, the luck hurdle, the experiment store; classification with imbalance handling and calibration.
 - Steps 6-7: the dashboard (Leaderboard, Model detail, Compare, Features, Explainability, Integrity, Glossary); permutation importance, SHAP, feature screening, in-fold selection.
@@ -16,9 +16,8 @@ _Last saved: 2026-12-11 · Updated in every PR and by /project-format-toolkit:sa
 - Step 15 (#15): `data-science-toolkit new` project template (`--demo` for a runnable project), README with dashboard chart images.
 
 ## Next steps
-1. Tag the first release (`v0.1.0`): the README install command and generated projects pin that tag, which doesn't exist yet.
-2. Use the toolkit on a real project; fix what that turns up.
-3. Small fix: `dstk runs` should list only the config's own task when projects share a runs folder.
+1. Use the toolkit on a real project; fix what that turns up.
+2. Small fix: `dstk runs` should list only the config's own task when projects share a runs folder.
 
 ## Open questions
 - Licence is MIT (docs/decisions.md); change it before others depend on the toolkit if you prefer another.
