@@ -2,6 +2,7 @@
 _Newest first. Short entries as work happens: what was done, what was learned, what surprised us._
 
 ## 2026-12-11
+- Tagged v0.1.0 on main after #15. A fresh install from the tag (`uvx --from git+...@v0.1.0 dstk --version`) printed `dstk 0.1.0`, so the README install command and generated projects' pin now resolve.
 - Step 15: `data-science-toolkit new` (`dstk.template`), one demo dataset per problem type (`demo_for_task`), README "Start a project" section and dashboard chart images (`scripts/make_readme_images.py`). All 15 roadmap steps are done.
 - A generated survival demo project ran end to end straight away (Cox and Weibull C-index about 0.74). The stub feature `ratio` clashed with a built-in feature of the same name; renamed to `per_unit`.
 - The README's install command pins `@v0.1.0`, but no tag exists yet; generated projects pin the same tag.
